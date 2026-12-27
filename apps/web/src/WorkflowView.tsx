@@ -1,9 +1,10 @@
-import { useState, useEffect, useMemo, type FormEvent, type ReactNode } from 'react';
+import { useState, useMemo, type FormEvent, type ReactNode } from 'react';
 import { ReactFlow, Background, Controls, Position, type Node, type Edge } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import { Plus, Play, RotateCcw, Ban, GitBranch, ArrowLeft } from 'lucide-react';
-import { api } from './api';
-import { Modal, Status, date, Empty } from './components';
+import { api, get } from './api';
+import { useDetails } from './useDetails';
+import { Modal, Status, date, Empty, Busy } from './components';
 import type { Queue, Workflow } from './types';
 function layout(
   workflow: Workflow,
@@ -36,13 +37,14 @@ function layout(
         sourcePosition: Position.Right,
         targetPosition: Position.Left,
         ariaLabel: n.node_key + ' ' + n.type + ' ' + n.status,
-        focusable: true,
+        focusable: false,
         position: { x: level * 240, y: row * 140 },
         data: {
           label: (
             <button
               type="button"
               className="graph-label"
+              title={n.node_key}
               onClick={(event) => {
                 event.stopPropagation();
                 openJob(n.id);
@@ -87,38 +89,23 @@ export function WorkflowView({
   openJob: (id: string) => void;
 }) {
   const [selected, setSelected] = useState<string>();
-  const [workflow, setWorkflow] = useState<Workflow>();
-  const [history, setHistory] = useState<Workflow[]>([]);
   const [creating, setCreating] = useState(false);
-  const [error, setError] = useState('');
+  const [actionError, setActionError] = useState('');
   const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    if (!selected) {
-      setWorkflow(undefined);
-      return;
-    }
-    let disposed = false;
-    async function load() {
-      try {
-        const [x, h] = await Promise.all([
-          api<{ data: Workflow }>(token, '/workflows/' + selected),
-          api<{ data: Workflow[] }>(token, '/workflows/' + selected + '/executions'),
-        ]);
-        if (!disposed) {
-          setWorkflow(x.data);
-          setHistory(h.data);
-        }
-      } catch (e) {
-        if (!disposed) setError((e as Error).message);
-      }
-    }
-    void load();
-    const timer = setInterval(() => void load(), 2000);
-    return () => {
-      disposed = true;
-      clearInterval(timer);
-    };
-  }, [selected, token]);
+  const details = useDetails(selected, busy, async (id, signal) => {
+    const [workflow, history] = await Promise.all([
+      get<{ data: Workflow }>(token, '/workflows/' + id, signal),
+      get<{ data: Workflow[] }>(token, '/workflows/' + id + '/executions', signal),
+    ]);
+    return { workflow: workflow.data, history: history.data };
+  });
+  const workflow = details?.data?.workflow;
+  const history = details?.data?.history ?? [];
+  const error = actionError || details?.error;
+  function select(id?: string) {
+    setActionError('');
+    setSelected(id);
+  }
   const graph = useMemo(
     () => (workflow ? layout(workflow, openJob) : { nodes: [], edges: [] }),
     [workflow, openJob],
@@ -126,18 +113,17 @@ export function WorkflowView({
   async function action(name: string) {
     if (!selected) return;
     setBusy(true);
-    setError('');
+    setActionError('');
     try {
       const response = await api<{ data: Workflow }>(
         token,
         '/workflows/' + selected + '/' + name,
         {},
       );
-      if (name === 'retry') setSelected(response.data.id);
-      else setWorkflow((await api<{ data: Workflow }>(token, '/workflows/' + selected)).data);
+      if (name === 'retry') select(response.data.id);
       refresh();
     } catch (e) {
-      setError((e as Error).message);
+      setActionError((e as Error).message);
     } finally {
       setBusy(false);
     }
@@ -149,10 +135,18 @@ export function WorkflowView({
           {error}
         </p>
       )}
-      {selected && workflow ? (
+      {selected && !workflow ? (
+        <>
+          <button className="text-button" disabled={busy} onClick={() => select()}>
+            <ArrowLeft size={16} />
+            All workflows
+          </button>
+          {!error && <Busy />}
+        </>
+      ) : workflow ? (
         <>
           <div className="section-toolbar">
-            <button className="text-button" onClick={() => setSelected(undefined)}>
+            <button className="text-button" disabled={busy} onClick={() => select()}>
               <ArrowLeft size={16} />
               All workflows
             </button>
@@ -215,14 +209,18 @@ export function WorkflowView({
           <section className="panel">
             <div className="panel-heading">
               <h3>Execution history</h3>
-              <span className="muted">{history.length} loaded runs</span>
+              <span className="muted">
+                {history.length} {history.length === 1 ? 'run' : 'runs'} shown
+              </span>
             </div>
             <div className="workflow-history">
               {history.map((run) => (
                 <button
                   key={run.id}
                   className={'history-row ' + (run.id === selected ? 'selected' : '')}
-                  onClick={() => setSelected(run.id)}
+                  disabled={busy}
+                  aria-current={run.id === selected ? 'true' : undefined}
+                  onClick={() => select(run.id)}
                 >
                   <code>{run.id.slice(0, 8)}</code>
                   <span>{date(run.created_at)}</span>
@@ -247,11 +245,7 @@ export function WorkflowView({
           {workflows.length ? (
             <div className="workflow-cards">
               {workflows.map((w) => (
-                <button
-                  className="workflow-card panel"
-                  key={w.id}
-                  onClick={() => setSelected(w.id)}
-                >
+                <button className="workflow-card panel" key={w.id} onClick={() => select(w.id)}>
                   <div className="row between">
                     <span className="tile-icon">
                       <GitBranch size={20} />
@@ -294,7 +288,7 @@ export function WorkflowView({
           onClose={() => setCreating(false)}
           onCreated={(id) => {
             setCreating(false);
-            setSelected(id);
+            select(id);
             refresh();
           }}
         />

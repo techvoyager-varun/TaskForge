@@ -2,6 +2,7 @@ import type { JobStatus, JobType } from '../../../packages/contracts/src/index';
 export type { JobStatus, JobType };
 export interface Job {
   id: string;
+  workflow_id: string | null;
   type: JobType;
   status: JobStatus;
   queue_id: string;

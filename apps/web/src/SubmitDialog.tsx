@@ -1,6 +1,6 @@
-import { useState, type FormEvent } from 'react';
+import { useState, useRef, type FormEvent } from 'react';
 import { ArrowRight } from 'lucide-react';
-import { api } from './api';
+import { api, ApiError } from './api';
 import { Modal } from './components';
 import type { Queue, JobType } from './types';
 const examples: Record<JobType, unknown> = {
@@ -24,11 +24,12 @@ export function SubmitDialog({
   const [type, setType] = useState<JobType>('echo');
   const [queue, setQueue] = useState(queues[0]?.id ?? '');
   const [payload, setPayload] = useState(JSON.stringify(examples.echo, null, 2));
-  const [priority, setPriority] = useState(0);
-  const [attempts, setAttempts] = useState(3);
-  const [timeout, setTimeoutMs] = useState(30000);
-  const [delay, setDelay] = useState(0);
+  const [priority, setPriority] = useState('0');
+  const [attempts, setAttempts] = useState('3');
+  const [timeout, setTimeoutMs] = useState('30000');
+  const [delay, setDelay] = useState('0');
   const [key] = useState(() => crypto.randomUUID());
+  const scheduledAt = useRef<string | undefined>(undefined);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   async function submit(event: FormEvent) {
@@ -36,23 +37,32 @@ export function SubmitDialog({
     setBusy(true);
     setError('');
     try {
+      const parsed = JSON.parse(payload);
+      // The API includes available_at in the fingerprint. Reuse the exact instant after a lost response.
+      if (Number(delay) > 0)
+        scheduledAt.current ??= new Date(Date.now() + Number(delay) * 1000).toISOString();
       const response = await api<{ data: { id: string } }>(
         token,
         '/jobs',
         {
           queue_id: queue,
           type,
-          payload: JSON.parse(payload),
-          priority,
-          max_attempts: attempts,
-          timeout_ms: timeout,
-          ...(delay ? { available_at: new Date(Date.now() + delay * 1000).toISOString() } : {}),
+          payload: parsed,
+          priority: Number(priority),
+          max_attempts: Number(attempts),
+          timeout_ms: Number(timeout),
+          available_at: scheduledAt.current,
         },
         { 'Idempotency-Key': key },
       );
       onSubmitted(response.data.id);
     } catch (e) {
-      setError((e as Error).message);
+      if (e instanceof ApiError && e.status === 400) scheduledAt.current = undefined;
+      setError(
+        e instanceof SyntaxError
+          ? 'Payload must be valid JSON. ' + e.message
+          : (e as Error).message,
+      );
     } finally {
       setBusy(false);
     }
@@ -109,20 +119,22 @@ export function SubmitDialog({
             Priority
             <input
               type="number"
+              required
               min={-100}
               max={100}
               value={priority}
-              onChange={(e) => setPriority(Number(e.target.value))}
+              onChange={(e) => setPriority(e.target.value)}
             />
           </label>
           <label>
             Maximum attempts
             <input
               type="number"
+              required
               min={1}
               max={20}
               value={attempts}
-              onChange={(e) => setAttempts(Number(e.target.value))}
+              onChange={(e) => setAttempts(e.target.value)}
             />
           </label>
         </div>
@@ -131,20 +143,25 @@ export function SubmitDialog({
             Timeout (ms)
             <input
               type="number"
+              required
               min={100}
               max={3600000}
               value={timeout}
-              onChange={(e) => setTimeoutMs(Number(e.target.value))}
+              onChange={(e) => setTimeoutMs(e.target.value)}
             />
           </label>
           <label>
             Delay (seconds)
             <input
               type="number"
+              required
               min={0}
               max={86400}
               value={delay}
-              onChange={(e) => setDelay(Number(e.target.value))}
+              onChange={(e) => {
+                scheduledAt.current = undefined;
+                setDelay(e.target.value);
+              }}
             />
           </label>
         </div>

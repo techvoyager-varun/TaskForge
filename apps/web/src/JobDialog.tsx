@@ -1,6 +1,7 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { RefreshCw, Ban } from 'lucide-react';
-import { api } from './api';
+import { api, get } from './api';
+import { useDetails } from './useDetails';
 import { Modal, Status, date, Busy } from './components';
 import type { Job, Log } from './types';
 export function JobDialog({
@@ -14,41 +15,26 @@ export function JobDialog({
   onClose: () => void;
   onChanged: () => void;
 }) {
-  const [job, setJob] = useState<Job>();
-  const [logs, setLogs] = useState<Log[]>([]);
-  const [error, setError] = useState('');
+  const [actionError, setActionError] = useState('');
   const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    let disposed = false;
-    async function load() {
-      try {
-        const [a, b] = await Promise.all([
-          api<{ data: Job }>(token, '/jobs/' + id),
-          api<{ data: Log[] }>(token, '/jobs/' + id + '/logs'),
-        ]);
-        if (!disposed) {
-          setJob(a.data);
-          setLogs(b.data);
-        }
-      } catch (e) {
-        if (!disposed) setError((e as Error).message);
-      }
-    }
-    void load();
-    const timer = setInterval(() => void load(), 2000);
-    return () => {
-      disposed = true;
-      clearInterval(timer);
-    };
-  }, [id, token]);
+  const details = useDetails(id, busy, async (jobId, signal) => {
+    const [job, logs] = await Promise.all([
+      get<{ data: Job }>(token, '/jobs/' + jobId, signal),
+      get<{ data: Log[] }>(token, '/jobs/' + jobId + '/logs', signal),
+    ]);
+    return { job: job.data, logs: logs.data };
+  });
+  const job = details?.data?.job;
+  const logs = details?.data?.logs ?? [];
+  const error = actionError || details?.error;
   async function action(name: string) {
     setBusy(true);
+    setActionError('');
     try {
       await api(token, '/jobs/' + id + '/' + name, {});
       onChanged();
-      setJob((await api<{ data: Job }>(token, '/jobs/' + id)).data);
     } catch (e) {
-      setError((e as Error).message);
+      setActionError((e as Error).message);
     } finally {
       setBusy(false);
     }
@@ -61,7 +47,7 @@ export function JobDialog({
         </p>
       )}
       {!job ? (
-        <Busy />
+        !error && <Busy />
       ) : (
         <>
           <div className="detail-heading">
@@ -82,16 +68,21 @@ export function JobDialog({
                 Cancel job
               </button>
             )}
-            {['DEAD_LETTERED', 'CANCELLED'].includes(job.status) && (
-              <button
-                className="button secondary"
-                disabled={busy}
-                onClick={() => void action('retry')}
-              >
-                <RefreshCw size={15} />
-                Retry job
-              </button>
-            )}
+            {['DEAD_LETTERED', 'CANCELLED'].includes(job.status) &&
+              (job.workflow_id ? (
+                <p className="muted small">
+                  To retry this node, open its workflow and choose New execution.
+                </p>
+              ) : (
+                <button
+                  className="button secondary"
+                  disabled={busy}
+                  onClick={() => void action('retry')}
+                >
+                  <RefreshCw size={15} />
+                  Retry job
+                </button>
+              ))}
           </div>
           <div className="detail-grid">
             <div>
@@ -130,7 +121,11 @@ export function JobDialog({
                 </div>
               ))
             ) : (
-              <p className="muted">Waiting for scheduler assignment.</p>
+              <p className="muted">
+                {job.status === 'CANCELLED'
+                  ? 'Cancelled before assignment.'
+                  : 'Waiting for scheduler assignment.'}
+              </p>
             )}
           </div>
           <h4>Execution log</h4>
