@@ -3,6 +3,7 @@ import { writeFile, mkdir } from 'node:fs/promises';
 import { once } from 'node:events';
 import { randomBytes, createHash, randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
+import { summarizeTimings } from './timings.mjs';
 import pg from 'pg';
 import { createApp } from '../apps/api/src/app.js';
 import { RedisLayer } from '../apps/api/src/redis.js';
@@ -47,15 +48,6 @@ const request = async (path: string, body?: unknown) => {
   if (!r.ok) throw new Error('HTTP ' + r.status);
   return { response: r, data: (await r.json()).data };
 };
-const percentile = (values: number[], p: number) =>
-  [...values].sort((a, b) => a - b)[Math.max(0, Math.ceil(values.length * p) - 1)] ?? 0;
-const distribution = (values: number[]) => ({
-  samples: values.length,
-  mean: values.reduce((a, b) => a + b, 0) / values.length,
-  p50: percentile(values, 0.5),
-  p95: percentile(values, 0.95),
-  p99: percentile(values, 0.99),
-});
 const scenarios: Record<string, unknown>[] = [];
 let engines: ReturnType<typeof startEngine>[] = [];
 const start = (workers: number, schedulers: number) => {
@@ -133,6 +125,12 @@ try {
         [ids],
       )
     ).rows;
+    const timing = (field: string) =>
+      summarizeTimings(
+        field,
+        rows.map((r) => r[field]),
+        count,
+      );
     scenarios.push({
       workers,
       schedulers,
@@ -146,10 +144,10 @@ try {
       submission_jobs_per_second: count / submitSeconds,
       observed_wall_seconds: wall,
       observed_completion_jobs_per_second: count / wall,
-      submission_latency_ms: distribution(submission),
-      completion_latency_ms: distribution(rows.map((r) => Number(r.completion_ms))),
-      queue_wait_ms: distribution(rows.map((r) => Number(r.queue_wait_ms))),
-      execution_ms: distribution(rows.map((r) => Number(r.execution_ms))),
+      submission_latency_ms: summarizeTimings('submission_ms', submission, count),
+      completion_latency_ms: timing('completion_ms'),
+      queue_wait_ms: timing('queue_wait_ms'),
+      execution_ms: timing('execution_ms'),
       extra_attempts: rows.reduce((n, r) => n + r.attempt_no - 1, 0),
       database_contention: {
         lock_wait_samples: samples,
@@ -201,8 +199,8 @@ try {
   }
   const cache = {
     body_bytes: Buffer.byteLength(JSON.stringify(warm)),
-    hit_http_ms: distribution(hot),
-    forced_miss_http_ms: distribution(cold),
+    hit_http_ms: summarizeTimings('hit_http_ms', hot, 100),
+    forced_miss_http_ms: summarizeTimings('forced_miss_http_ms', cold, 100),
     counters: redis.metrics(),
     caveat:
       'Sequential warm hits then forced misses; same API, shared Redis limiter and authentication. Deletion is outside timing. A hit still validates the current PostgreSQL version. No sustained capacity or universal speedup claim.',
@@ -329,8 +327,9 @@ try {
   };
   await mkdir('benchmarks/results', { recursive: true });
   await writeFile(
-    'benchmarks/results/2026-10-21-audit.json',
+    `benchmarks/results/${result.measured_at.replaceAll(':', '-')}-audit.json`,
     JSON.stringify(result, null, 2) + '\n',
+    { flag: 'wx' },
   );
   console.log(JSON.stringify(result, null, 2));
 } finally {

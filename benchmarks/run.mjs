@@ -2,6 +2,7 @@ import { cpus, totalmem, platform, release, arch, availableParallelism } from 'n
 import { performance } from 'node:perf_hooks';
 import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
+import { summarizeTimings } from './timings.mjs';
 const base = process.env.TASKFORGE_URL ?? 'http://127.0.0.1:3000';
 const token = process.env.TASKFORGE_TOKEN;
 const queue = process.env.TASKFORGE_QUEUE;
@@ -89,13 +90,7 @@ if (handler === 'sum') {
   if (check.data.result?.sum !== 50005000)
     throw new Error('Computed result did not match the sum workload');
 }
-const percentile = (values, p) => {
-  const sorted = [...values].sort((a, b) => a - b);
-  return sorted[Math.ceil(sorted.length * p) - 1] ?? 0;
-};
-const latency = jobs.map(
-  (job) => new Date(job.finished_at).getTime() - new Date(job.created_at).getTime(),
-);
+const latency = jobs.map((job) => Date.parse(job.finished_at) - Date.parse(job.created_at));
 const result = {
   run,
   started_at: startedAt,
@@ -112,16 +107,8 @@ const result = {
   submission_jobs_per_second: count / submissionSeconds,
   observed_wall_seconds: wallSeconds,
   observed_completion_jobs_per_second: count / wallSeconds,
-  completion_latency_ms: {
-    p50: percentile(latency, 0.5),
-    p95: percentile(latency, 0.95),
-    p99: percentile(latency, 0.99),
-  },
-  submission_latency_ms: {
-    p50: percentile(submitted, 0.5),
-    p95: percentile(submitted, 0.95),
-    p99: percentile(submitted, 0.99),
-  },
+  completion_latency_ms: summarizeTimings('completion_ms', latency, count),
+  submission_latency_ms: summarizeTimings('submission_ms', submitted, count),
   extra_attempts: jobs.reduce((n, j) => n + j.attempt_no - 1, 0),
   rate_limited_requests: throttled,
   machine: {
