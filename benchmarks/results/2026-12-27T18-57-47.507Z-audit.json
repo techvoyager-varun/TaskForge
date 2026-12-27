@@ -1,0 +1,260 @@
+{
+  "measured_at": "2026-12-27T18:57:47.507Z",
+  "machine": {
+    "platform": "linux",
+    "release": "6.18.58.1-microsoft-standard-WSL2",
+    "arch": "x64",
+    "cpu": "13th Gen Intel(R) Core(TM) i7-13700H",
+    "logical_cores": 20,
+    "visible_ram_gib": 7.6190032958984375,
+    "node": "v22.24.0",
+    "scope": "Docker Desktop Linux test container on Windows host"
+  },
+  "configuration": {
+    "postgres": 17,
+    "redis": "7.4",
+    "kafka": "3.9.1",
+    "cxx": "GCC 12 C++20 Debug",
+    "samples_per_worker_case": 80
+  },
+  "scenarios": [
+    {
+      "workers": 1,
+      "schedulers": 1,
+      "worker_threads": 4,
+      "queue_limit": 8,
+      "jobs": 80,
+      "handler": "sleep",
+      "duration_ms": 10,
+      "submission_concurrency": 8,
+      "submission_seconds": 1.6319532460000001,
+      "submission_jobs_per_second": 49.02101221103242,
+      "observed_wall_seconds": 3.954395742999999,
+      "observed_completion_jobs_per_second": 20.230650951315273,
+      "submission_latency_ms": {
+        "samples": 80,
+        "mean": 147.35700150000002,
+        "p50": 143.6396360000008,
+        "p95": 296.61673600000086,
+        "p99": 358.2720930000005
+      },
+      "completion_latency_ms": {
+        "samples": 80,
+        "mean": 1832.2920375,
+        "p50": 1932.453,
+        "p95": 2395.843,
+        "p99": 2468.716
+      },
+      "queue_wait_ms": {
+        "samples": 80,
+        "mean": 1791.2654874999996,
+        "p50": 1895.846,
+        "p95": 2366.911,
+        "p99": 2432.976
+      },
+      "execution_ms": {
+        "samples": 80,
+        "mean": 15.692137499999998,
+        "p50": 15.442,
+        "p95": 19.922,
+        "p99": 28.379
+      },
+      "extra_attempts": 0,
+      "database_contention": {
+        "lock_wait_samples": 44,
+        "max_lock_waiters": 0,
+        "deadlocks_delta": 0
+      }
+    },
+    {
+      "workers": 2,
+      "schedulers": 1,
+      "worker_threads": 4,
+      "queue_limit": 8,
+      "jobs": 80,
+      "handler": "sleep",
+      "duration_ms": 10,
+      "submission_concurrency": 8,
+      "submission_seconds": 0.931726788,
+      "submission_jobs_per_second": 85.86207998991223,
+      "observed_wall_seconds": 2.656586713999999,
+      "observed_completion_jobs_per_second": 30.11382974190393,
+      "submission_latency_ms": {
+        "samples": 80,
+        "mean": 90.15471204999974,
+        "p50": 81.34383399999933,
+        "p95": 164.52241399999912,
+        "p99": 168.5178589999996
+      },
+      "completion_latency_ms": {
+        "samples": 80,
+        "mean": 1274.9640124999996,
+        "p50": 1273.871,
+        "p95": 1729.397,
+        "p99": 1740.931
+      },
+      "queue_wait_ms": {
+        "samples": 80,
+        "mean": 1230.3521124999997,
+        "p50": 1215.863,
+        "p95": 1700.733,
+        "p99": 1708.989
+      },
+      "execution_ms": {
+        "samples": 80,
+        "mean": 16.881675,
+        "p50": 16.732,
+        "p95": 22.006,
+        "p99": 26.928
+      },
+      "extra_attempts": 0,
+      "database_contention": {
+        "lock_wait_samples": 33,
+        "max_lock_waiters": 0,
+        "deadlocks_delta": 0
+      }
+    },
+    {
+      "workers": 1,
+      "schedulers": 2,
+      "worker_threads": 4,
+      "queue_limit": 8,
+      "jobs": 80,
+      "handler": "sleep",
+      "duration_ms": 10,
+      "submission_concurrency": 8,
+      "submission_seconds": 0.9122775729999976,
+      "submission_jobs_per_second": 87.69260844254056,
+      "observed_wall_seconds": 3.2159065199999985,
+      "observed_completion_jobs_per_second": 24.87634497535085,
+      "submission_latency_ms": {
+        "samples": 80,
+        "mean": 85.05183037499997,
+        "p50": 70.70824200000061,
+        "p95": 163.57090600000083,
+        "p99": 170.01559499999894
+      },
+      "completion_latency_ms": {
+        "samples": 80,
+        "mean": 1509.12035,
+        "p50": 1450.494,
+        "p95": 2298.94,
+        "p99": 2411.872
+      },
+      "queue_wait_ms": {
+        "samples": 80,
+        "mean": 1434.2381374999998,
+        "p50": 1373.772,
+        "p95": 2239.669,
+        "p99": 2333.506
+      },
+      "execution_ms": {
+        "samples": 80,
+        "mean": 15.594225000000005,
+        "p50": 15.191,
+        "p95": 18.533,
+        "p99": 38.518
+      },
+      "extra_attempts": 0,
+      "database_contention": {
+        "lock_wait_samples": 44,
+        "max_lock_waiters": 0,
+        "deadlocks_delta": 0
+      }
+    },
+    {
+      "workers": 2,
+      "schedulers": 2,
+      "worker_threads": 4,
+      "queue_limit": 8,
+      "jobs": 80,
+      "handler": "sleep",
+      "duration_ms": 10,
+      "submission_concurrency": 8,
+      "submission_seconds": 1.1079801230000013,
+      "submission_jobs_per_second": 72.20346136119258,
+      "observed_wall_seconds": 2.727687108000002,
+      "observed_completion_jobs_per_second": 29.32887711547594,
+      "submission_latency_ms": {
+        "samples": 80,
+        "mean": 106.62655865000019,
+        "p50": 99.47488499999963,
+        "p95": 165.49236799999926,
+        "p99": 180.62610000000132
+      },
+      "completion_latency_ms": {
+        "samples": 80,
+        "mean": 1273.9573374999998,
+        "p50": 1292.898,
+        "p95": 1601.805,
+        "p99": 1663.284
+      },
+      "queue_wait_ms": {
+        "samples": 80,
+        "mean": 1224.2543249999999,
+        "p50": 1253.854,
+        "p95": 1556.629,
+        "p99": 1598.714
+      },
+      "execution_ms": {
+        "samples": 80,
+        "mean": 16.5587125,
+        "p50": 15.722,
+        "p95": 25.439,
+        "p99": 38.398
+      },
+      "extra_attempts": 0,
+      "database_contention": {
+        "lock_wait_samples": 31,
+        "max_lock_waiters": 0,
+        "deadlocks_delta": 0
+      }
+    }
+  ],
+  "cache": {
+    "body_bytes": 49919,
+    "hit_http_ms": {
+      "samples": 100,
+      "mean": 9.003216609999763,
+      "p50": 7.093041999996785,
+      "p95": 15.977503000001889,
+      "p99": 18.341639999998733
+    },
+    "forced_miss_http_ms": {
+      "samples": 100,
+      "mean": 14.122639570000102,
+      "p50": 12.609039999999368,
+      "p95": 24.478477999997267,
+      "p99": 31.7395319999996
+    },
+    "counters": {
+      "configured": true,
+      "available": true,
+      "hits": 100,
+      "misses": 101,
+      "errors": 0,
+      "hit_rate": 0.4975124378109453
+    },
+    "caveat": "Sequential warm hits then forced misses; same API, shared Redis limiter and authentication. Deletion is outside timing. A hit still validates the current PostgreSQL version. No sustained capacity or universal speedup claim."
+  },
+  "recovery": {
+    "kill_to_durable_completion_ms": 15407.632844,
+    "handler_ms": 2000,
+    "attempts": 3,
+    "samples": 1
+  },
+  "events": {
+    "events": 1619,
+    "batches": 17,
+    "publish_seconds": 0.8901326589999953,
+    "publish_events_per_second": 1818.8300177850329,
+    "consume_including_group_start_seconds": 5.890489573000006,
+    "observed_consume_events_per_second": 274.8498201950723,
+    "final_observed_lag": 0,
+    "topic_partitions": 3,
+    "replication_factor": 1,
+    "acks": "all",
+    "caveat": "Single local broker; batched send includes PostgreSQL claim and post-ack persistence. Consumer includes group startup and 50ms polling."
+  },
+  "caveat": "Short serial observations on a shared developer laptop. No statistical significance, production capacity, exactly-once effects, or speedup claim. Database contention is sampled after submission; lock spikes can be missed."
+}

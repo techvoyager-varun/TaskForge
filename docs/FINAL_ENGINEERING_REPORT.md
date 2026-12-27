@@ -67,22 +67,24 @@ The public test Compose project is disposable, uses a test-named database, publi
 
 Raw observations: benchmarks/results/2026-10-21-audit.json. Executable: benchmarks/audit.ts. Full-stack fault outcomes: benchmarks/results/2026-10-21-stack-faults.json and benchmarks/stack-faults.mjs. The older four JSON files predate Redis/Kafka and are historical samples.
 
-Environment: i7-13700H developer laptop, Docker Desktop Linux/WSL2 on Windows,20 visible CPUs and7.62GiB visible RAM, Node22.23.4, GCC12 C++20 Debug, PostgreSQL17, Redis7.4 and Kafka3.9.1. Four lanes/worker, queue limit8, eight concurrent HTTP submitters,80 synthetic sleep10ms jobs per configuration.
+The one-worker, two-scheduler run recorded an impossible mean execution time of −15.34 ms. Its database latencies are excluded below. Only aggregate data was retained, so the individual timings cannot be recovered. Throughput used a separate monotonic client clock.
 
-| Workers/schedulers | Submit jobs/s | Observed completions/s | Completion p95ms | Queue-wait p95ms |
+The audit ran on an i7-13700H laptop with Docker Desktop on Windows and WSL2, 20 visible CPUs and 7.62 GiB of visible RAM. It used Node.js 22.23.4, GCC 12 in C++20 Debug mode, PostgreSQL 17, Redis 7.4 and Kafka 3.9.1. Each configuration used four lanes per worker, a queue limit of eight and eight concurrent HTTP clients submitting 80 synthetic 10 ms sleep jobs.
+
+| Workers/schedulers | Submit jobs/s | Observed completions/s | Completion p95 ms | Queue-wait p95 ms |
 | ------------------ | ------------- | ---------------------- | ---------------- | ---------------- |
 | 1/1                | 44.45         | 20.15                  | 2165.11          | 2117.18          |
 | 2/1                | 72.13         | 27.77                  | 1750.65          | 1717.38          |
-| 1/2                | 69.19         | 18.70                  | 1673.13          | 1592.24          |
+| 1/2                | 69.19         | 18.70                  | excluded         | excluded          |
 | 2/2                | 75.82         | 34.82                  | 1306.33          | 1283.16          |
 
-No extra attempts or observed deadlocks in these batches. Sampled peak lock waiters were0/1/0/0. Sampling after submission can miss contention. One extra scheduler did not improve the one-worker sample; linear scaling is not established. Polling and transactional coordination dominate these tiny handlers. No engine optimization was justified from these single-run observations.
+The four batches completed without extra attempts or observed database deadlocks. Peak sampled lock waiters were 0, 1, 0 and 0 in table order. Sampling after submission can miss contention. Adding a second scheduler reduced throughput in the single-worker sample. These short runs cannot establish a general scaling factor.
 
-A49,921-byte job detail measured100 warm hits then100 forced misses: mean12.21ms vs19.07ms; p95 20.06ms vs29.34ms. Key deletion is outside timing and both paths retain auth/shared admission. This supports a workload-specific benefit, not a universal percentage speedup. Cache invalidation/version checks and Redis traffic have costs, particularly for frequently renewing jobs.
+For a 49,921-byte job-detail response, 100 warm cache hits averaged 12.21 ms and 100 forced misses averaged 19.07 ms. Their respective p95 values were 20.06 ms and 29.34 ms. Both paths included authentication, rate limiting and a PostgreSQL version check. The test excluded key deletion time and ran the two groups sequentially. The difference applies to this payload and test environment.
 
-The publisher drained1,619 events in17 batches in0.784s, or2,064.09 events/s including SQL claims/ack writes. The consumer reached zero lag in5.480s including group start, or295.45 observed events/s. One local broker, replication1 and three partitions do not establish production broker capacity.
+The publisher delivered 1,619 events in 17 batches over 0.784 seconds (2,064.09 events/s), including SQL claims and acknowledgement writes. The consumer reached zero observed lag in 5.480 seconds including startup (295.45 events/s). Kafka used one local broker, three partitions, replication factor one and `acks=all`.
 
-One killed-worker recovery sample took15.66s to durable completion and used three attempts for a2s handler. A recent dead heartbeat permitted another wasted assignment. Lease duration alone is not a recovery bound. Raw JSON includes all p50/p95/p99 distributions and caveats; no statistical confidence or sustained capacity is claimed.
+In one worker crash test, a two-second sleep job took 15.66 seconds and three attempts to finish after the worker was killed. The worker’s last heartbeat was still recent enough to allow another assignment. Recovery can exceed the six-second lease.
 
 ## Security, reliability and production assessment
 
