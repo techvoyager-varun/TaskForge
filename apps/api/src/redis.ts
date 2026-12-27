@@ -45,6 +45,16 @@ export class RedisLayer {
   command() {
     return this.client.withCommandOptions({ timeout: 400 });
   }
+  async canAdmit() {
+    if (!this.client.isReady) return false;
+    // PING can succeed while noeviction rejects writes. Probe a short-lived
+    // key without incrementing a client's quota or polluting cache metrics.
+    try {
+      return (await this.command().set(this.prefix + ':ready', '1', { EX: 15 })) === 'OK';
+    } catch {
+      return false;
+    }
+  }
   key(project: string, id: string, version: string) {
     return `${this.prefix}:job:${project}:${id}:${version}`;
   }

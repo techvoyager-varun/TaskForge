@@ -52,8 +52,16 @@ export function createApp(
   });
   app.get('/health/live', (_req, res) => res.json({ status: 'ok' }));
   app.get('/health/ready', async (_req, res) => {
-    await pool.query('SELECT 1');
-    res.json({ status: 'ready' });
+    const [database, admission] = await Promise.all([
+      pool.query('SELECT 1').then(
+        () => true,
+        () => false,
+      ),
+      options.redis?.canAdmit() ?? true,
+    ]);
+    res.set('Cache-Control', 'no-store');
+    if (database && admission) res.json({ status: 'ready' });
+    else res.status(503).json({ status: 'unavailable' });
   });
   app.use(
     '/api',
@@ -68,6 +76,7 @@ export function createApp(
   );
   app.use(express.json({ limit: '128kb', strict: true }));
   app.use('/api/v1', async (req, res, next) => {
+    res.set('Cache-Control', 'private, no-store');
     const auth = req.get('Authorization');
     const match = auth?.match(/^Bearer (tf_[a-f0-9]{64})$/);
     if (!match) throw new HttpError(401, 'unauthorized', 'A project Bearer token is required');

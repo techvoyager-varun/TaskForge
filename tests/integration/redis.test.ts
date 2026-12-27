@@ -80,7 +80,11 @@ test(
       }
       const get = async (path: string, replica = 0) =>
         fetch(addresses[replica] + path, { headers: { Authorization: 'Bearer ' + token } });
+      const health = async (probe: 'ready' | 'live') =>
+        (await fetch(new URL('/health/' + probe, addresses[0]))).status;
+      assert.equal(await health('ready'), 200);
       let r = await get('/jobs/' + job.id);
+      assert.match(r.headers.get('Cache-Control') ?? '', /no-store/);
       assert.equal(r.headers.get('X-TaskForge-Cache'), 'miss');
       r = await get('/jobs/' + job.id, 1);
       assert.equal(r.headers.get('X-TaskForge-Cache'), 'hit');
@@ -114,6 +118,8 @@ test(
       const began = Date.now();
       assert.equal((await get('/project')).status, 503);
       assert.ok(Date.now() - began < 1500);
+      assert.equal(await health('ready'), 503);
+      assert.equal(await health('live'), 200);
       assert.equal(
         await a.get(p.id, job.id, String(cancelled.state_version)),
         null,
@@ -121,6 +127,7 @@ test(
       );
       offline = false;
       await until(async () => a.client.isReady && b.client.isReady, 'Redis reconnect');
+      assert.equal(await health('ready'), 200);
       await new Promise((r) => setTimeout(r, 5100));
       assert.equal((await get('/project')).status, 200);
       assert.equal(
@@ -129,6 +136,7 @@ test(
       );
       await a.command().configSet('maxmemory', '1');
       try {
+        assert.equal(await health('ready'), 503, 'a connected read-only Redis cannot admit jobs');
         assert.equal(
           (await get('/project')).status,
           503,
@@ -137,6 +145,7 @@ test(
       } finally {
         await a.command().configSet('maxmemory', '67108864');
       }
+      assert.equal(await health('ready'), 200);
       assert.ok(a.counters.errors > 0);
       assert.equal(b.counters.hits, 1);
       assert.ok(a.counters.misses >= 3);

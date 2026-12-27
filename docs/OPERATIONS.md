@@ -53,7 +53,7 @@ Leases expire after six seconds unless renewed; each attempt has a separate fixe
 
 ## Monitoring
 
-`/health/live` checks HTTP; `/health/ready` checks the API database connection. Worker/scheduler operational events are structured JSON on stdout. Job assignment, handler start and outcome are stored in execution_logs. `/api/v1/metrics` requires a project token and emits durable state counts and completion latency percentiles in Prometheus text format. Configure a Prometheus scraper's authorization bearer file privately if needed; there is no unauthenticated metrics bypass or bundled scraper credential.
+`/health/live` checks HTTP. `/health/ready` verifies PostgreSQL connectivity and write access to Redis when configured. Worker and scheduler processes emit structured JSON on stdout. Job assignment, handler start and outcome are stored in `execution_logs`. `/api/v1/metrics` requires a project token and emits durable state counts and completion latency percentiles in Prometheus text format. Configure a Prometheus scraper's authorization bearer file privately.
 
 The SSE dashboard reads actual two-second database snapshots. Database aggregation costs grow with history. Use retention and measure query load before increasing dashboard connections. Slow streams and streams exceeding the per-project/process cap are closed/rejected.
 

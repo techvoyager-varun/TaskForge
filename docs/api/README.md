@@ -26,7 +26,7 @@ Success responses use `{ "data": ... }`. Lists of jobs/workflows/executions incl
 | GET        | /metrics                  | Authenticated Prometheus text format                                              |
 | GET        | /events                   | Actual overview snapshots through Server-Sent Events                              |
 
-Outside this prefix, `/health/live` checks the HTTP process and `/health/ready` checks its database connection. They do not require authentication.
+Outside this prefix, `/health/live` checks the HTTP process. `/health/ready` returns 503 if PostgreSQL cannot answer or a configured Redis instance cannot accept writes. Both probes are unauthenticated.
 
 ## Inputs
 
