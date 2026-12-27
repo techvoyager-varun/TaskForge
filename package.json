@@ -16,6 +16,7 @@
     "db:migrate": "tsx scripts/migrate.ts",
     "project:create": "tsx scripts/create-project.ts",
     "test": "node --import tsx --test --test-concurrency=1 tests/unit/*.test.ts",
+    "test:e2e": "playwright test --config tests/e2e/playwright.config.ts",
     "test:integration": "node --import tsx --test --test-concurrency=1 tests/integration/*.test.ts"
   },
   "dependencies": {
@@ -34,6 +35,7 @@
     "zod": "^4.1.12"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
     "@tailwindcss/vite": "^4.1.17",
     "@types/express": "^5.0.3",
     "@types/node": "^22.19.0",

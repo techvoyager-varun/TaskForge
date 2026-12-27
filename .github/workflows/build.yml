@@ -18,7 +18,30 @@ jobs:
       - run: npm test
       - run: npm run typecheck
       - run: npm run build
-      - run: npm audit --omit=dev --audit-level=high
+      - run: npm audit --audit-level=high
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      COMPOSE_PROJECT_NAME: taskforge-e2e
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-fund --no-audit
+      - run: npx playwright install --with-deps chromium
+      - run: node scripts/setup-env.mjs
+      - run: docker compose build api worker
+      - run: docker compose up -d --no-build --wait --wait-timeout 150 --scale worker=2 --scale scheduler=2
+      - name: Exercise the dashboard against a disposable project
+        run: |
+          token=$(docker compose run --rm --no-deps -T admin "Browser tests" | jq -er .token)
+          echo "::add-mask::$token"
+          TASKFORGE_TEST_TOKEN="$token" npm run test:e2e
+      - if: always()
+        run: docker compose down -v
   cpp:
     runs-on: ubuntu-latest
     strategy:
