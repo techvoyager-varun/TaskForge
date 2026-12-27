@@ -1,6 +1,6 @@
 # TaskForge final engineering report
 
-Audit date: 21 October 2026. Scope: improve the existing PostgreSQL/C++ execution engine in place, publish reproducible verification, integrate Redis/Kafka, measure behavior and document actual limits. All work was performed in E:\TaskForge. The latest audit request explicitly superseded the earlier local-only testing preference.
+This report records the 21 October 2026 audit of the PostgreSQL/C++ execution engine and Redis/Kafka integration. Its measurements apply to that revision. See the [engineering overview](ENGINEERING_REPORT.md) for subsequent changes.
 
 ## Architecture and preserved behavior
 

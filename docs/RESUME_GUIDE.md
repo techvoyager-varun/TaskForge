@@ -1,5 +1,6 @@
 # Resume wording backed by this repository
 
+- Built a React expense reporting app that turns CSV transactions into parallel C++ jobs, waits for a final aggregation step and verifies each worker result before export. Published a [browser-only demo](https://techvoyager-varun.github.io/TaskForge/) and tested the distributed path against Docker with Playwright.
 - Built a distributed job queue and DAG workflow engine with C++20 schedulers, bounded worker pools, PostgreSQL lease fencing, retries and crash recovery, with a TypeScript API and React monitoring dashboard.
 - Implemented shared Redis admission limits and version-validated job caching, plus a PostgreSQL transactional outbox, Kafka lifecycle stream and idempotent analytics consumer with namespaced replay.
 - Published Docker-based C++ concurrency, API, PostgreSQL, tenant-isolation and fault-injection tests and GitHub Actions verification; measured worker/scheduler scaling, cache latency, event throughput and recovery using executable benchmarks.

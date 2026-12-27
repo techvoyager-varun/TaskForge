@@ -1,5 +1,12 @@
 # TaskForge interview guide
 
+## A two-minute demo
+
+1. Open the [public report](https://techvoyager-varun.github.io/TaskForge/). Expand **Food & dining** and show how its five transactions contribute to the total. The hosted version uses browser workers and keeps imported data on the device.
+2. With the [local stack](../README.md#run-locally) running, select **Run on cluster** for the same sample. Point out the five independent category jobs and the one downstream total. Worker IDs come from the corresponding job records. The number of workers that execute the batch depends on scheduling and capacity.
+3. Open **Dashboard** → **Workflows** → **Expense report**. Inspect the final node. The stored sum of 196,490 cents matches the $1,964.90 report. Dependencies enforce ordering. The total node receives the original amounts because this version does not pass parent outputs to children.
+4. Explain the trade-off. The browser can sum a small file faster than the network can round-trip it. The cluster demonstrates durable state, bounded concurrency, retries and inspectable history. Point to the [worker crash regression](../tests/integration/core.test.ts) for the recovery behavior.
+
 ## A concise explanation
 
 TaskForge accepts work over an authenticated API, stores it durably, schedules it across C++ workers, and coordinates dependent jobs as a directed acyclic graph. PostgreSQL is the source of truth. Redis shares API quotas and caches version-checked job snapshots. Kafka distributes lifecycle facts to rebuildable analytics. The React dashboard displays these actual records and health measurements.
