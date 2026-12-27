@@ -19,6 +19,26 @@ jobs:
       - run: npm run typecheck
       - run: npm run build
       - run: npm audit --audit-level=high
+      - run: npm run build:pages
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist/pages
+  publish:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [typescript, browser, cpp, integration]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    concurrency: pages
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
   browser:
     runs-on: ubuntu-latest
     timeout-minutes: 15
