@@ -2,9 +2,9 @@
 
 ## Boundaries
 
-The Express API authenticates project tokens, validates payloads, and writes job requests. A separate C++20 scheduler selects available workers and asks PostgreSQL to grant leases. C++ workers execute a fixed registry of handlers through a bounded thread pool and persist results with a fenced compare-and-update. The React dashboard reads real API data. Redis provides shared admission and version-qualified job caching. PostgreSQL lifecycle triggers atomically append outbox events; Kafka publishers/consumers maintain rebuildable analytics. Scheduling authority remains with PostgreSQL and C++.
+The Express API authenticates project tokens, validates payloads, and writes job requests. A separate C++20 scheduler selects available workers and asks PostgreSQL to grant leases. C++ workers execute a fixed registry of handlers through a bounded thread pool and persist results with a fenced compare-and-update. The React dashboard reads real API data. Redis provides shared admission and version-qualified job caching. PostgreSQL lifecycle triggers append outbox events in the same transaction. Kafka publishers and consumers maintain rebuildable analytics.
 
-The first increment uses PostgreSQL/libpq directly between trusted services. This avoids an additional RPC failure boundary. Database procedures own transactional invariants; only the scheduler calls dispatch. Dedicated database credentials grant the API submission/inspection functions and workers only execution functions. Network access to PostgreSQL is internal in Compose.
+The scheduler and workers use libpq to call PostgreSQL procedures directly. Separate database roles give the scheduler permission to dispatch and workers permission to accept, renew and finish assignments. Compose keeps PostgreSQL on its internal network.
 
 ## Data model
 
@@ -12,24 +12,29 @@ Projects have hashed API tokens and contain queues. Jobs have a queue, type, val
 
 ## State machine
 
-PENDING -> READY -> RUNNING -> COMPLETED.
-RUNNING -> RETRY_WAIT -> READY, or DEAD_LETTERED when attempts are exhausted.
-RUNNING -> CANCEL_REQUESTED -> CANCELLED.
-PENDING, READY and RETRY_WAIT can be cancelled directly. Terminal retry creates another allowed execution budget without resetting the fencing counter. Attempt outcomes distinguish FAILED, TIMED_OUT, CANCELLED and COMPLETED. Invalid state changes are rejected by a database trigger.
+- A standalone job starts in `READY` or, for delayed execution, `PENDING`. Workflow nodes start in `PENDING`. The successful path is `READY → RUNNING → COMPLETED`.
+- A failed or timed-out attempt moves the job to `RETRY_WAIT`, then back to `READY` after backoff. An exhausted job becomes `DEAD_LETTERED`.
+- A running job follows `RUNNING → CANCEL_REQUESTED → CANCELLED`. Jobs in `PENDING`, `READY` or `RETRY_WAIT` can be cancelled directly.
+- Manual retry gives a cancelled or dead-lettered standalone job three more attempts, subject to quota and the attempt limit. The attempt counter never resets. Workflow retry creates a new draft linked to the original execution.
 
 ## Lease protocol
 
-The scheduler locks a live worker and queue row before checking capacity. It then selects an eligible job using FOR UPDATE SKIP LOCKED and atomically increments its attempt number, inserts an attempt and sets RUNNING with a lease. Queue locks serialize capacity checks; worker locks serialize worker capacity checks. Lock acquisition order is consistent (worker, queue, job). Maintenance takes job locks only and never takes capacity locks afterward.
+1. **Dispatch.** The scheduler locks a live worker, checks its capacity, locks an eligible queue and rechecks the queue limit. It selects a ready job with `FOR UPDATE SKIP LOCKED`. In one transaction, it increments the attempt number, sets the job to `RUNNING` and inserts an `ASSIGNED` attempt. A lease lasts up to six seconds and cannot extend beyond the execution deadline.
+2. **Acceptance.** After locking the job, `next_assignment` rechecks the deadline and lease. It returns work only if it changes the current attempt from `ASSIGNED` to `RUNNING`. This prevents two lanes reading the same snapshot from both starting the handler.
+3. **Renewal and completion.** [Migration 006](../../database/migrations/006_lease_fencing.sql) requires an accepted attempt with the current worker ID and attempt number. The procedures check expiry **after** taking the job lock. A renewal that waits past expiry cannot revive the lease. If cancellation commits first, the worker can no longer extend the lease or record success.
+4. **Recovery.** Maintenance settles expired assignments, applying retry or dead-letter rules unless cancellation was requested. A late completion is rejected even before a replacement exists. A crash after an external effect can still repeat that effect on retry. Handlers need a stable idempotency key for external writes.
 
-Workers accept each assignment with a status-qualified attempt update and return work only when that update succeeds, even if their joined SELECT snapshot was stale. Workflow cancellation takes the maintenance advisory lock before row locks, preventing lock-order inversions with maintenance. Manual retries take the same project quota lock as submissions. Heartbeats renew only the current unexpired lease and never extend past the execution deadline. Completion succeeds only for the current worker, attempt number, state and unexpired lease. Late completions are rejected even before a new assignment exists. Expired leases are recovered to retry wait or dead-letter by the scheduler. Duplicate effects remain possible when work finishes before a completion is durably recorded: external handlers must use an application idempotency key.
+Workflow cancellation takes the maintenance advisory lock before workflow and job row locks. Manual retries take the same project quota lock as submissions.
 
 ## Workflows
 
-Submission validates references and rejects duplicate edges, self-dependencies and cycles using Kahn's algorithm in O(V + E) time and space. Workflow creation is one transaction. A workflow starts explicitly; roots become eligible first. Maintenance promotes a dependent only when every predecessor is COMPLETED. A job row can change to READY only once per waiting phase. Failed, dead-lettered or cancelled predecessors cancel downstream nodes. Workflow state is derived after node transitions. Independent nodes can execute concurrently.
+Submission validates references and rejects duplicate edges, self-dependencies and cycles using Kahn's algorithm in O(V + E) time and space. Workflow creation is one transaction. A workflow starts explicitly and roots become eligible first. Maintenance promotes a dependent only when every predecessor is `COMPLETED`. Descendants wait during retries and are cancelled when a predecessor becomes `DEAD_LETTERED` or `CANCELLED`. Independent nodes can execute concurrently.
 
 ## Failures and security
 
-Database failure means fail closed: no acknowledgement before durable insert, no success claim without durable completion. Restart preserves requests, leases and workflow state. A crash can waste a lease interval and further assignments while a dead heartbeat is still eligible; backoff also extends recovery. Redis failure rejects new API admission with 503 while existing durable execution continues. Kafka failure accumulates the outbox. Cancellation and timeout are cooperative for built-in handlers; arbitrary shell/code submission is forbidden. Credentials come from environment variables; API tokens are hashed; SQL uses bound parameters; API reads and writes are project scoped.
+The API acknowledges a new job only after commit. PostgreSQL preserves requests, leases and workflow state across process restarts. A crashed worker can receive further assignments until its last heartbeat is ten seconds old. Retry backoff also extends recovery.
+
+With Redis configured, `/health/ready` requires both a PostgreSQL query and a successful short-lived Redis write. A Redis outage returns HTTP 503 at admission while previously committed work continues. Kafka outages leave events in the outbox. The built-in handlers cooperate with cancellation and timeouts. Credentials come from environment variables, API tokens are hashed and queries use bound parameters.
 
 ## Alternatives
 
@@ -37,8 +42,8 @@ A Node-only queue would simplify deployment but would bypass the C++ scheduling 
 
 ## Verification
 
-Local checks must exercise real PostgreSQL and real C++ processes: duplicate submissions, competing schedulers, worker capacity, stale completions, crash recovery, retry exhaustion, cancellation, DAG ordering and cross-project access. Only observed results will be reported. The latest audit supersedes the earlier local-only policy: tests are public and CI executes them. See TESTING.md.
+The [integration suite](../TESTING.md) exercises PostgreSQL and C++ processes with competing schedulers, worker crashes, cancellation and retries. The [two-session regression](../../tests/cases/acceptance-gate.mjs) pauses assignment or renewal across a lock boundary to test stale snapshots and lease expiry.
 
 ## Cache and event consistency
 
-See [Redis](../REDIS.md) and [Kafka](../KAFKA.md). Every job detail first checks a durable project-owned version; cache snapshots never override PostgreSQL. Events may duplicate or reorder. The analytics inbox and monotonic projection commit with durable consumed offsets before Kafka acknowledgement. Replay uses a separate namespace. At-least-once job effects remain the handler author’s responsibility.
+See [Redis](../REDIS.md) and [Kafka](../KAFKA.md). Every cache lookup first checks the project-owned job version in PostgreSQL. Events may duplicate or reorder. The analytics inbox and monotonic projection commit with durable consumed offsets before Kafka acknowledgement. Replay uses a separate namespace.

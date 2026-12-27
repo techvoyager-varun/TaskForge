@@ -2,7 +2,7 @@
 
 ## 1. Run the actual system
 
-Run the README Compose setup and create a project with the admin CLI. Keep its token private. Open the dashboard and submit a sum with numbers [2,3,7]. The result should be 12. Inspect the job, attempts and logs. Restart a worker: the durable job record remains in PostgreSQL.
+Follow the [Compose setup](../README.md) and create a project with the admin CLI. Keep its token private. Open the dashboard and submit a sum with numbers `[2, 3, 7]`. The result should be 12. Inspect the job, attempts and logs. After restarting a worker, check that the job record remains in PostgreSQL.
 
 Start with `packages/contracts/src/index.ts`. A handler name selects one predefined payload shape. Unknown fields, cycles, excessive graphs and arbitrary command names are rejected. Add input validation before expanding a handler contract.
 
@@ -10,39 +10,41 @@ Start with `packages/contracts/src/index.ts`. A handler name selects one predefi
 
 Read `apps/api/src/app.ts`, `jobs.ts` and `database.ts`. Authentication hashes a project token and looks up the project. SQL queries scope resources to that project. Submission takes a project advisory lock, checks quota and queue ownership, inserts a job and audit record, then commits. An idempotency key plus canonical request hash allows a client to retry an uncertain HTTP response without creating another job.
 
-Try the same key twice with the same body, then a changed body. Expect the same job, then HTTP409. An empty key is rejected with HTTP400. These are separate concerns from worker-side repeated effects.
+Try the same key twice with the same body, then a changed body. Expect the same job, then HTTP 409. An empty key returns HTTP 400. The key stays valid while the job record is retained.
 
 ## 3. Understand the tables
 
-Read migration 001 for projects, queues, workers, jobs and attempts. A job describes current durable state; attempts preserve separate execution grants. FAILED/TIMED_OUT are attempt outcomes, while the job may enter RETRY_WAIT or DEAD_LETTERED. Constraints and triggers reject illegal transitions even when a C++ process calls the database directly.
+Read migration 001 for projects, queues, workers, jobs and attempts. A job describes current durable state. Attempts preserve separate execution grants. `FAILED` and `TIMED_OUT` are attempt outcomes, while the job may enter `RETRY_WAIT` or `DEAD_LETTERED`. Constraints and triggers reject illegal transitions even when a C++ process calls the database directly.
 
-Migrations are immutable after application. The migration ledger stores their checksums. Add a numbered migration rather than editing a deployed one. Migration 003 contains important procedure corrections; reading only migration 001 misses the currently installed definitions.
+The migration ledger stores checksums, so add a numbered migration for each schema change. [Migration 003](../database/migrations/003_acceptance_and_retry_quota.sql) applies the project quota to manual retries. [Migration 006](../database/migrations/006_lease_fencing.sql) contains the current acceptance, renewal and completion procedures.
 
 ## 4. Trace a C++ assignment
 
-`services/scheduler/main.cpp` repeatedly invokes PostgreSQL dispatch and maintenance. The database locks eligible worker and queue rows, rechecks capacity and assigns a READY job. `next_assignment` accepts only an ASSIGNED attempt and must successfully change that exact row to RUNNING. Two concurrent snapshots alone are not sufficient evidence of ownership.
+`services/scheduler/main.cpp` repeatedly invokes PostgreSQL dispatch and maintenance. The database locks eligible worker and queue rows, rechecks capacity and assigns a `READY` job. At dispatch the job is `RUNNING`, but the attempt is still `ASSIGNED`. After locking the job, `next_assignment` checks expiry and changes that exact attempt to `RUNNING`. Only the lane that changes the attempt gets the payload.
 
-Each worker lane has its own `Database` object. `thread_pool.hpp` bounds pending work and owns jthreads. `runtime.hpp` carries assignment/lease/stop state. `handlers.hpp` contains the fixed registry. In `database.hpp`, async libpq plus poll bounds connect/query I/O, and results are drained before the connection is reused. No scheduler rewrite or Kafka claiming loop is involved.
+Each worker lane has its own `Database` object. `thread_pool.hpp` bounds pending work and owns the `std::jthread` instances. `runtime.hpp` handles process signals with a lock-free shutdown flag. `handlers.hpp` defines `Assignment`, the execution context and the handler registry. In `database.hpp`, asynchronous libpq calls and `poll` bound socket waits. The client drains results before reusing a connection.
 
 ## 5. Reason about failure
 
-Kill a worker after a sleep attempt starts. The external work may have partially run. Lease expiry and backoff permit a later attempt; the attempt number rejects old completion/renewal. Recently dead workers can still be eligible until their heartbeat ages out, so recovery can involve more than one wasted assignment.
+Use the [isolated worker crash test](../tests/integration/core.test.ts) to observe a worker killed during a sleep attempt. Lease expiry and backoff permit a later attempt. Recently dead workers can still receive work until their heartbeat ages out, so recovery can involve more than one wasted assignment.
+
+Read the [two-session regression](../tests/cases/acceptance-gate.mjs). One session holds the job lock while the other tries to renew a valid lease. When the lock is released after expiry, `lock_active_attempt` rejects the renewal. Both renewal and completion require an accepted attempt with the current worker ID and attempt number.
 
 A server-side statement timeout does not bound a silent network peer. The public TCP blackhole test accepts/forwards the initial database connection, then drops traffic while keeping sockets open. The C++ client must throw its own deadline instead of hanging. DNS resolution still lies outside this socket deadline.
 
-Cancellation is cooperative. Built-in handlers periodically renew/check ownership and stop tokens. If you add a handler with an external effect, use a stable job ID for business idempotency. Never add arbitrary shell execution to the public payload contract.
+Cancellation is cooperative. A renewal returns `CANCEL_REQUESTED` without extending the lease. If the cancellation request commits before the worker reports success, PostgreSQL records a cancelled attempt. If you add a handler with an external effect, use a stable job ID for business idempotency. Never add arbitrary shell execution to the public payload contract.
 
 ## 6. Follow a workflow
 
-`workflows.ts` validates a DAG and writes draft nodes/edges. Starting it releases eligible roots. Maintenance releases a child only after all parents have completed; failed/cancelled ancestors prevent descendant execution. Workflow cancellation shares the maintenance advisory-lock ordering. Retry creates a new execution and preserves root lineage.
+`workflows.ts` validates a DAG and writes draft nodes and edges. Starting it makes roots eligible. Maintenance releases a child only after all parents have completed. Children wait during parent retries. A dead-lettered or cancelled parent cancels its descendants. Workflow cancellation uses the maintenance advisory lock. Retry creates a new draft and preserves root lineage.
 
-The public diamond test verifies parallel predecessors and join ordering using actual attempt timestamps. Use it to understand what must remain true when changing orchestration.
+The [diamond test](../tests/cases/workflows.ts) compares each parent's finish time with its child's assignment time. The two middle nodes can run concurrently if worker and queue capacity allow it. The test verifies ordering without requiring them to overlap.
 
 ## 7. Learn the Redis boundary
 
-`redis.ts` owns one reconnecting client, atomic Lua admission and cache counters. Offline buffering is disabled and command/queue limits prevent indefinite work buildup. Redis failure returns503 at admission; a successful PostgreSQL job does not disappear.
+`redis.ts` owns one reconnecting client, atomic Lua admission and cache counters. The client disables offline buffering and limits outstanding commands. When Redis is configured, `/health/ready` checks PostgreSQL and writes a Redis key with a 15-second expiry. This detects write failures even when Redis still responds to `PING`. Admission and readiness return HTTP 503 during a Redis outage. `/health/live` stays independent, and workers continue processing committed jobs.
 
-Migration 004 advances a job version for job and attempt changes. Job detail first validates project ownership/current version in PostgreSQL, then looks up that version's cache key. A miss reads job+attempts in one SQL snapshot and caches it. A stale writer populates an old version, which is no longer current. Active TTL5s and terminal TTL60s bound retention. This trades one cheap database read for avoiding the larger detail snapshot; it is not a database outage cache.
+Migration 004 advances a job version for job and attempt changes. Job detail first validates project ownership and the current version in PostgreSQL, then looks up that version's cache key. A miss reads the job and attempts in one SQL snapshot and caches it. A stale writer populates an old version, which is no longer current. Active entries expire after 5 seconds and terminal entries after 60 seconds. A cache hit still requires the PostgreSQL version check.
 
 In `tests/integration/redis.test.ts`, inspect the two API replicas, exact concurrent quota, wrong-project entry, real TCP outage/reconnect and noeviction/OOM check. Do not replace these with mocks when changing Redis failure behavior.
 
@@ -56,7 +58,7 @@ Replay uses another group and namespace. KAFKA.md explains the difference betwee
 
 ## 9. Read measurements accurately
 
-The existing Overview/Jobs/Workers/Workflow views use live API data. `Infrastructure.tsx` adds Redis readiness/hit counts, project outbox, shared Kafka lag, dispatches, queue wait and attempt execution p95. Missing lag is unavailable, not0. A broker connection is not proof of a running consumer; lifecycle heartbeats also matter.
+The dashboard uses live API data. `Infrastructure.tsx` shows Redis client connectivity and hit counts, project outbox size, shared Kafka lag, dispatches, queue wait and attempt execution p95. Use `/health/ready` to check Redis write access. Missing lag means the measurement is unavailable. Check the consumer heartbeat alongside broker connectivity.
 
 Cache counters are per API process. Outbox/analytics counts are project scoped. Broker lag and pipeline heartbeat/error status are deployment operational data. The analytics projection can retain historical terminal jobs after source-job retention, so it is not a second current-state authority.
 
@@ -70,7 +72,7 @@ npm run build
 docker compose -f compose.test.yml up --build --abort-on-container-exit --exit-code-from tests
 ```
 
-The Docker suite builds C++/GoogleTest, starts isolated PostgreSQL/Redis/Kafka, migrates and runs real process/API/fault assertions. It requires a test-named database and truncates test fixtures. Never point it at a real project database. CI runs the same public suite. TESTING.md explains sanitizers and unsupported runtime reporting.
+The Docker suite builds C++ and GoogleTest, starts isolated PostgreSQL, Redis and Kafka services, applies migrations and runs process, API and failure tests. It requires a test-named database and truncates test fixtures. Never point it at a real project database. CI runs the same suite. The [testing guide](TESTING.md) explains sanitizers and unsupported runtime reporting.
 
 For a change, identify the invariant first, add a regression that can fail for the relevant behavior, then modify the smallest relevant boundary. A scheduler change should preserve fencing/capacity tests; an event change should preserve rollback, deduplication and replay; an API change should preserve tenant and input checks. Do not remove assertions just because timing becomes inconvenient.
 
