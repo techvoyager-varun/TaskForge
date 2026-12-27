@@ -17,6 +17,7 @@ import {
   Menu,
   RefreshCw,
   ArrowRight,
+  ArrowLeft,
   LogOut,
 } from 'lucide-react';
 import { api, ApiError, get } from './api';
@@ -311,6 +312,10 @@ function Workspace({
         </button>
         <span className="nav-label">WORKSPACE</span>
         {navigation}
+        <a className="reports-link" href="#reports" title="Expense reports">
+          <ArrowLeft size={17} />
+          <span>Expense reports</span>
+        </a>
         <div className="sidebar-bottom">
           <div className="engine-note">
             <span className="orange-dot" />
@@ -517,6 +522,9 @@ function Workspace({
         <Modal title="Workspace" onClose={() => setMenuOpen(false)}>
           <div className="mobile-menu">
             {navigation}
+            <a className="reports-link" href="#reports">
+              <ArrowLeft size={17} /> Expense reports
+            </a>
             <button onClick={() => disconnect()}>
               <LogOut size={19} />
               Disconnect project
@@ -562,12 +570,12 @@ function Connect({ onConnect, expired }: { onConnect: (token: string) => void; e
   return (
     <main className="connect-screen">
       <section className="connect-card">
-        <div className="connect-brand">
+        <a className="connect-brand" href="#reports" aria-label="Back to expense reports">
           <span className="brand-mark">
             <Flame size={28} fill="currentColor" />
           </span>
           <strong>TaskForge</strong>
-        </div>
+        </a>
         <span className="eyebrow">DISTRIBUTED EXECUTION, MADE VISIBLE</span>
         <h1>
           Good work starts
@@ -604,6 +612,9 @@ function Connect({ onConnect, expired }: { onConnect: (token: string) => void; e
         <p className="connect-footnote">
           Use the token generated when your project was created. It stays in this browser session.
         </p>
+        <a className="reports-link" href="#reports">
+          <ArrowLeft size={16} /> Back to expense reports
+        </a>
       </section>
       <div className="connect-decoration" aria-hidden="true">
         <div className="decor-node">submit</div>
