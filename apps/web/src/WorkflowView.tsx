@@ -27,18 +27,27 @@ function layout(
       if (indegree.get(child) === 0) ready.push(child);
     }
   const positions = new Map<number, number>();
+  const widths = new Map<number, number>();
+  for (const level of levels.values()) widths.set(level, (widths.get(level) ?? 0) + 1);
+  // Put wide parallel stages across the canvas. Center each stage so that
+  // dependencies meet at the middle of a fan-in or diamond.
+  const vertical = Math.max(...widths.values()) > widths.size;
+  const running = new Set(source.filter((n) => n.status === 'RUNNING').map((n) => n.id));
   return {
     nodes: source.map((n) => {
       const level = levels.get(n.id) ?? 0;
       const row = positions.get(level) ?? 0;
+      const offset = row - (widths.get(level)! - 1) / 2;
       positions.set(level, row + 1);
       return {
         id: n.id,
-        sourcePosition: Position.Right,
-        targetPosition: Position.Left,
+        sourcePosition: vertical ? Position.Bottom : Position.Right,
+        targetPosition: vertical ? Position.Top : Position.Left,
         ariaLabel: n.node_key + ' ' + n.type + ' ' + n.status,
         focusable: false,
-        position: { x: level * 240, y: row * 140 },
+        position: vertical
+          ? { x: offset * 218, y: level * 205 }
+          : { x: level * 260, y: offset * 140 },
         data: {
           label: (
             <button
@@ -68,7 +77,7 @@ function layout(
       id: e.parent_id + e.child_id,
       source: e.parent_id,
       target: e.child_id,
-      animated: source.find((n) => n.id === e.child_id)?.status === 'RUNNING',
+      animated: running.has(e.child_id),
       style: { stroke: '#a7b0bf', strokeWidth: 1.5 },
     })),
   };

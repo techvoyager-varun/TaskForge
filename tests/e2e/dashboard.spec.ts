@@ -101,6 +101,7 @@ test.describe('mobile workspace', () => {
     await menu.click();
     await dialog.getByRole('button', { name: 'Jobs' }).click();
     await expect(page.getByLabel('Search jobs')).toBeVisible();
+    await expect(page.getByText('Loading project data…')).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
       true,
     );
@@ -115,7 +116,7 @@ test.describe('mobile workspace', () => {
           !sessionStorage.getItem('taskforge_token') && !localStorage.getItem('taskforge_token'),
       ),
     ).toBe(true);
-    await page.goto('/#connect');
+    await page.reload({ waitUntil: 'domcontentloaded' });
     await expect(page.getByLabel('Project access token')).toBeVisible();
   });
 });

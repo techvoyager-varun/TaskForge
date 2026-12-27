@@ -665,6 +665,8 @@ h1 {
   transition: width 0.2s;
 }
 .table-scroll {
+  /* Contain the absolutely positioned screen-reader heading in wide tables. */
+  position: relative;
   overflow-x: auto;
 }
 table {
