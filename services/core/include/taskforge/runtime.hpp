@@ -1,5 +1,6 @@
 #pragma once
 #include <nlohmann/json.hpp>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <csignal>
@@ -11,8 +12,11 @@
 #include <string>
 
 namespace taskforge {
-inline volatile std::sig_atomic_t interrupted = 0;
-inline void handle_signal(int) { interrupted = 1; }
+// A process signal may arrive on any worker thread. The handler must never
+// take a lock, and the main loop must be able to observe the flag safely.
+static_assert(std::atomic_bool::is_always_lock_free);
+inline std::atomic_bool interrupted{false};
+inline void handle_signal(int) noexcept { interrupted.store(true, std::memory_order_relaxed); }
 inline void install_signals() { std::signal(SIGINT, handle_signal); std::signal(SIGTERM, handle_signal); }
 inline std::string environment(const char* key, const std::string& fallback = "") {
     const char* value = std::getenv(key);

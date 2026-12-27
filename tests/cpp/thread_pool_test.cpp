@@ -4,6 +4,20 @@
 #include <atomic>
 #include <future>
 #include <latch>
+TEST(Runtime, ShutdownSignalOnAnExecutionLaneReachesTheMainLoop) {
+ const auto previous = std::signal(SIGTERM, taskforge::handle_signal);
+ ASSERT_NE(previous, SIG_ERR);
+ taskforge::interrupted.store(false);
+ std::jthread lane([] { std::raise(SIGTERM); });
+ const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+ while (!taskforge::interrupted && std::chrono::steady_clock::now() < deadline)
+  std::this_thread::yield();
+ const bool observed = taskforge::interrupted.load();
+ lane.join();
+ std::signal(SIGTERM, previous);
+ taskforge::interrupted.store(false);
+ EXPECT_TRUE(observed);
+}
 TEST(ThreadPool, RejectsEmptyPool){EXPECT_THROW(taskforge::ThreadPool pool(0),std::invalid_argument);}
 TEST(ThreadPool, ExecutesAllSubmittedTasks){
  std::atomic<int> executed=0;std::latch complete(4);
