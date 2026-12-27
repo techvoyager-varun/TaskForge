@@ -1,6 +1,29 @@
 # Reproducible verification
 
-The current engineering audit supersedes the earlier local-only testing policy. Tests in `tests/` are intentionally public and contain no credentials or production endpoints.
+Run `npm ci`, `npm test`, `npm run typecheck` and `npm run build` with Node.js 22.12 or newer. The Node tests cover the handler and event contracts, configuration setup, CSV parsing, amount precision and the report adapter. The integration and browser suites exercise running services.
+
+## Browser tests
+
+In PowerShell, start a dedicated Compose project on an unused port. These tests create jobs and workflows. Use disposable project credentials.
+
+```powershell
+node scripts/setup-env.mjs
+$env:COMPOSE_PROJECT_NAME = 'taskforge-e2e'
+$env:HTTP_PORT = '33270'
+npx playwright install chromium
+docker compose build api worker
+docker compose up -d --no-build --wait --scale worker=2 --scale scheduler=2
+$env:TASKFORGE_TEST_TOKEN = (docker compose run --rm --no-deps -T admin "Browser tests" | ConvertFrom-Json).token
+npm run test:e2e
+docker compose -p taskforge-e2e down -v
+Remove-Item Env:TASKFORGE_TEST_TOKEN,Env:COMPOSE_PROJECT_NAME,Env:HTTP_PORT
+```
+
+The suite compares the final sum and worker ID to the actual job responses. It also covers CSV import/export, refunds, a dropped submission response, cancellation, workflow history, keyboard navigation and session cleanup. The teardown deletes the disposable project's volumes.
+
+To check the static demo, run `npm run build:pages` and `npx vite preview --mode pages --config apps/web/vite.config.ts --host 127.0.0.1`. In another shell set `PAGES_TEST_URL` to the preview URL, leave `TASKFORGE_TEST_TOKEN` unset and run `npm run test:e2e -- reports.spec.ts`. The cluster scenario skips without a token.
+
+## Service integration tests
 
 On a clean checkout with Docker Compose:
 
@@ -13,7 +36,7 @@ This creates the isolated `taskforge-test` project with no published database po
 
 Coverage includes C++ bounded pool concurrency and cooperative shutdown, API validation, idempotency, tenant isolation, persisted C++ handler results, DAG dependencies and cancellation, microsecond pagination, stream quotas, assignment snapshot races, SQL fencing/lease/retry invariants, two schedulers with two workers, crash recovery, and an established TCP connection that silently drops all PostgreSQL traffic. The latter must hit the C++ client deadline instead of hanging.
 
-`npm test` runs pure contract tests without infrastructure. CMake/CTest needs GTest, libpq, nlohmann-json, and a C++20 compiler. Configure `-DTASKFORGE_SANITIZER=address` or `thread` for sanitizer instrumentation. CI executes these tests; an unsupported ThreadSanitizer address-space mapping is explicitly annotated as unsupported, never described as a successful runtime check.
+CMake/CTest needs GTest, libpq, nlohmann-json, and a C++20 compiler. Configure `-DTASKFORGE_SANITIZER=address` or `thread` for sanitizer instrumentation. CI annotates an unsupported ThreadSanitizer address-space mapping separately from a passing test.
 
 Assertions are not replaced with demo values. Failure output includes real process logs (without connection strings). See the final engineering report for executed results and environment limits.
 
