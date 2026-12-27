@@ -1,5 +1,5 @@
 import { X, ArrowUpRight, Inbox, LoaderCircle } from 'lucide-react';
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useId, useLayoutEffect, useRef, type ReactNode } from 'react';
 import type { Job, Queue } from './types';
 export const count = (value: number) =>
   new Intl.NumberFormat('en', {
@@ -114,64 +114,46 @@ export function Modal({
   children: ReactNode;
   wide?: boolean;
 }) {
-  const closeRef = useRef(onClose);
-  closeRef.current = onClose;
-  useEffect(() => {
-    const previous = document.activeElement as HTMLElement | null;
-    const dialog = document.getElementById('active-dialog');
-    const nodes = () =>
-      Array.from(
-        dialog?.querySelectorAll<HTMLElement>(
-          'button:not([disabled]),input,select,textarea,a[href]',
-        ) ?? [],
-      );
-    nodes()[0]?.focus();
-    function key(event: KeyboardEvent) {
-      if (event.key === 'Escape') closeRef.current();
-      if (event.key === 'Tab') {
-        const list = nodes();
-        const first = list[0],
-          last = list.at(-1);
-        if (event.shiftKey && document.activeElement === first) {
-          event.preventDefault();
-          last?.focus();
-        } else if (!event.shiftKey && document.activeElement === last) {
-          event.preventDefault();
-          first?.focus();
-        }
-      }
-    }
-    document.addEventListener('keydown', key);
+  const titleId = useId();
+  const ref = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const dialog = ref.current!;
     const old = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
+    dialog.showModal();
     return () => {
-      document.removeEventListener('keydown', key);
+      dialog.close();
       document.body.style.overflow = old;
-      previous?.focus();
     };
   }, []);
   return (
-    <div
-      className="modal-backdrop"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+    <dialog
+      ref={ref}
+      className={'modal ' + (wide ? 'modal-wide' : '')}
+      aria-labelledby={titleId}
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose();
+      }}
+      onClick={(event) => {
+        if (event.target !== event.currentTarget) return;
+        const rect = event.currentTarget.getBoundingClientRect();
+        if (
+          event.clientX < rect.left ||
+          event.clientX > rect.right ||
+          event.clientY < rect.top ||
+          event.clientY > rect.bottom
+        )
+          onClose();
       }}
     >
-      <section
-        id="active-dialog"
-        className={'modal ' + (wide ? 'modal-wide' : '')}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="dialog-title"
-      >
-        <header>
-          <h2 id="dialog-title">{title}</h2>
-          <button className="icon-button" onClick={onClose} aria-label="Close dialog">
-            <X size={20} />
-          </button>
-        </header>
-        {children}
-      </section>
-    </div>
+      <header>
+        <h2 id={titleId}>{title}</h2>
+        <button className="icon-button" onClick={onClose} aria-label="Close dialog">
+          <X size={20} />
+        </button>
+      </header>
+      {children}
+    </dialog>
   );
 }

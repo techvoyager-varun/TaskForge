@@ -14,12 +14,13 @@ import {
   ChevronRight,
   ChevronLeft,
   PanelLeftClose,
+  Menu,
   RefreshCw,
   ArrowRight,
   LogOut,
 } from 'lucide-react';
 import { api, ApiError, get } from './api';
-import { Busy, Empty, JobTable } from './components';
+import { Busy, Empty, JobTable, Modal } from './components';
 import { JobDialog } from './JobDialog';
 import { SubmitDialog } from './SubmitDialog';
 import { WorkflowView } from './WorkflowView';
@@ -75,6 +76,7 @@ function Workspace({
 }) {
   const [page, setPage] = useState('Overview');
   const [collapsed, setCollapsed] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [project, setProject] = useState<Project>();
   const [overview, setOverview] = useState<Overview>();
   const [jobs, setJobs] = useState<Job[]>([]);
@@ -220,6 +222,8 @@ function Workspace({
   const closeSubmit = useCallback(() => setSubmitting(false), []);
   const refresh = useCallback(() => setRevision((value) => value + 1), []);
   const navigate = (name: string) => {
+    setMenuOpen(false);
+    window.scrollTo(0, 0);
     setPage(name);
     setCursor(null);
     setPrevious([]);
@@ -228,6 +232,26 @@ function Workspace({
     setStatus('');
     if (name !== page) setError('');
   };
+  const navigation = (
+    <nav aria-label="Main navigation">
+      {pages.map(({ name, Icon }) => (
+        <button
+          key={name}
+          title={name}
+          aria-label={name}
+          aria-current={page === name ? 'page' : undefined}
+          className={page === name ? 'active' : ''}
+          onClick={() => navigate(name)}
+        >
+          <Icon size={19} />
+          <span>{name}</span>
+          {name === 'Dead letters' && !!overview?.counts.DEAD_LETTERED && (
+            <b>{overview.counts.DEAD_LETTERED}</b>
+          )}
+        </button>
+      ))}
+    </nav>
+  );
   const paging = loaded !== view || search !== query;
   const pagination = (
     <div className="pagination">
@@ -260,9 +284,10 @@ function Workspace({
   );
   return (
     <div className={'app-shell ' + (collapsed ? 'sidebar-collapsed' : '')}>
-      <aside className="sidebar">
+      <aside id="sidebar" className="sidebar">
         <a
           className="brand"
+          aria-label="TaskForge overview"
           href="#"
           onClick={(e) => {
             e.preventDefault();
@@ -285,22 +310,7 @@ function Workspace({
           <ChevronRight size={15} />
         </button>
         <span className="nav-label">WORKSPACE</span>
-        <nav aria-label="Main navigation">
-          {pages.map(({ name, Icon }) => (
-            <button
-              key={name}
-              title={name}
-              className={page === name ? 'active' : ''}
-              onClick={() => navigate(name)}
-            >
-              <Icon size={19} />
-              <span>{name}</span>
-              {name === 'Dead letters' && !!overview?.counts.DEAD_LETTERED && (
-                <b>{overview.counts.DEAD_LETTERED}</b>
-              )}
-            </button>
-          ))}
-        </nav>
+        {navigation}
         <div className="sidebar-bottom">
           <div className="engine-note">
             <span className="orange-dot" />
@@ -328,12 +338,24 @@ function Workspace({
         <header className="topbar">
           <div className="row">
             <button
-              className="icon-button"
+              className="icon-button sidebar-toggle"
               aria-label="Toggle sidebar"
+              aria-controls="sidebar"
+              aria-expanded={!collapsed}
               onClick={() => setCollapsed(!collapsed)}
             >
               <PanelLeftClose size={19} />
             </button>
+            <button
+              className="icon-button menu-toggle"
+              aria-label="Open navigation"
+              aria-haspopup="dialog"
+              aria-expanded={menuOpen}
+              onClick={() => setMenuOpen(true)}
+            >
+              <Menu size={21} />
+            </button>
+            <strong className="mobile-project">{project?.name ?? 'TaskForge'}</strong>
             <span className="breadcrumb">
               Workspace
               <ChevronRight size={13} />
@@ -491,6 +513,17 @@ function Workspace({
           </footer>
         </main>
       </div>
+      {menuOpen && (
+        <Modal title="Workspace" onClose={() => setMenuOpen(false)}>
+          <div className="mobile-menu">
+            {navigation}
+            <button onClick={() => disconnect()}>
+              <LogOut size={19} />
+              Disconnect project
+            </button>
+          </div>
+        </Modal>
+      )}
       {selected && <JobDialog token={token} id={selected} onClose={closeJob} onChanged={refresh} />}
       {submitting && (
         <SubmitDialog
