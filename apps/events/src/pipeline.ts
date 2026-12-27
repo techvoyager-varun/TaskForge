@@ -3,6 +3,18 @@ import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { eventSchema, envelope } from './events.js';
 export const topic = process.env.KAFKA_TOPIC ?? 'taskforge.lifecycle.v1';
+export const replayPrefix = 'taskforge.replay.';
+
+export function validateConsumerTarget(namespace: string, groupId: string, name: string) {
+  if (!/^[a-zA-Z0-9_-]{1,64}$/.test(namespace)) throw new Error('Invalid projection namespace');
+  // Kafka assigns a partition to only one member of a group. A rebuild joining the
+  // live group would advance its offsets without updating the live projection.
+  if ((namespace === 'live') !== (groupId === 'taskforge-analytics-live-v1'))
+    throw new Error('The live namespace and its Kafka group must be used together');
+  if (namespace === 'live' && name.startsWith(replayPrefix))
+    throw new Error('A replay topic requires a separate projection namespace');
+}
+
 export function kafka(brokers = (process.env.KAFKA_BROKERS ?? 'kafka:9092').split(',')) {
   return new Kafka({
     clientId: 'taskforge-events',
@@ -145,11 +157,12 @@ export async function observedLag(db: pg.Pool, admin: Admin, namespace: string, 
   );
 }
 export async function startConsumer(db: pg.Pool, namespace: string, groupId: string, name = topic) {
-  if (!/^[a-zA-Z0-9_-]{1,64}$/.test(namespace)) throw new Error('Invalid projection namespace');
+  validateConsumerTarget(namespace, groupId, name);
   const client = kafka(),
     admin = client.admin(),
     consumer = client.consumer({
       groupId,
+      allowAutoTopicCreation: false,
       sessionTimeout: 15000,
       heartbeatInterval: 1500,
       retry: { retries: 5 },
@@ -172,7 +185,10 @@ export async function startConsumer(db: pg.Pool, namespace: string, groupId: str
     });
   try {
     await admin.connect();
-    await ensureTopic(admin, name);
+    if (name.startsWith(replayPrefix)) {
+      if (!(await admin.listTopics()).includes(name))
+        throw new Error('Replay topic not found. Run the retained outbox replay first.');
+    } else await ensureTopic(admin, name);
     await consumer.connect();
     await consumer.subscribe({ topic: name, fromBeginning: true });
     await consumer.run({

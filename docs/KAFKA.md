@@ -16,28 +16,47 @@ Keys keep an aggregate on one Kafka partition. Multiple publishers, batch return
 
 `apps/events/src/pipeline.ts` maintains a PostgreSQL inbox keyed by namespace/event UUID. Inbox insertion, project-scoped analytics upsert, event counts and consumed offset commit in one database transaction. A projection changes only when the incoming state_version is greater than the stored version. Kafka offsets are committed after the handler succeeds. A crash between the SQL commit and Kafka commit repeats delivery safely. This protects these derived database effects; it does not provide exactly-once external job effects.
 
-Schema-invalid records, including versions outside PostgreSQL bigint, get durable consumer_failures markers before their offsets advance. Original bytes remain in Kafka during retention. Database availability/transaction failures throw and are retried; they do not silently acknowledge an unapplied projection. Fix incompatible schemas and replay into a new namespace to reprocess quarantined records. Alert on failures, lag and outbox age.
+The publisher, replay tool and consumer share the [version 1 event schema](../apps/events/src/events.ts). Job and workflow IDs and project IDs in the body must match their respective envelope fields. The schema checks the status against the event type and accepts only the metadata emitted by migration 005. A `WORKER_OFFLINE` event has a null project ID and carries the worker ID and heartbeat timestamp. Versions are positive decimal strings in PostgreSQL's signed `bigint` range.
+
+For invalid Kafka records, the consumer records the topic, partition and offset in `consumer_failures` and advances the position in the same transaction. Original bytes remain in Kafka during retention. A failed database transaction leaves the record unacknowledged for retry. Monitor failure counts alongside lag and outbox age. A consumer can reach zero lag even when some records were quarantined.
 
 `consumer:live` availability depends on consumer lifecycle/heartbeat state as well as successful broker/SQL observation. A reachable admin client does not prove a consumer is running. Observed lag compares Kafka end offsets with durable projection offsets; it can differ briefly from Kafka's group-committed lag. Health expires after 15 seconds. Missing/unavailable lag is null, not zero. Broker lag is shared-deployment metadata; outbox and analytics counts are scoped to the authenticated project. Pipeline heartbeat/error counts are operational shared data.
 
 ## Rebuild derived state
 
-For replay within the topic's seven-day retention, choose a fresh namespace and group:
+Run these commands from the repository root with the Compose stack running. The live namespace `live` and Kafka group `taskforge-analytics-live-v1` are reserved for each other. Sharing the live group would divert partitions away from the live projection. Choose a new namespace and group for each rebuild. A reused group resumes its committed offsets.
+
+### Replay retained Kafka messages
+
+Read the default topic from the earliest record still available under its seven-day retention policy.
 
 ```sh
-docker compose run --rm --no-deps -e PROJECTION_NAMESPACE=rebuild_20261021 -e KAFKA_GROUP=taskforge-rebuild-20261021 consumer
+docker compose run --rm --no-deps -e PROJECTION_NAMESPACE=rebuild_01 -e KAFKA_GROUP=taskforge-rebuild-01 consumer
 ```
 
-This command stays running. It rebuilds a separate namespace from the beginning of retained Kafka records. It does not replace the live namespace or change jobs. A reused group resumes its offsets; choose a new group for a fresh rebuild.
+The consumer continues reading new messages until stopped with Ctrl+C. Its projection is separate from the dashboard's live data. For older events, use the outbox snapshot below.
 
-For history outside Kafka retention, republish the retained PostgreSQL outbox to a fresh topic:
+### Replay a PostgreSQL outbox snapshot
+
+Use a fresh `taskforge.replay.<name>` topic for each snapshot. The live publisher and live projection reject this prefix. The replay command runs with the publisher's database login, takes a read-only repeatable-read snapshot and preserves the original event IDs and delivery markers.
 
 ```sh
-docker compose run --rm --no-deps publisher node dist/replay-events.mjs taskforge.replay.audit20261021
-docker compose run --rm --no-deps -e KAFKA_TOPIC=taskforge.replay.audit20261021 -e PROJECTION_NAMESPACE=retained_20261021 -e KAFKA_GROUP=taskforge-retained-20261021 consumer
+docker compose run --rm --no-deps publisher node dist/replay-events.mjs taskforge.replay.demo01
 ```
 
-The replay tool uses a read-only repeatable-read snapshot, preserves event IDs and leaves delivery markers alone. It refuses an existing replay topic. This produces a consistent retained-event snapshot, not a live subscription to subsequent changes. Long snapshots can delay vacuum; use a maintenance window for large archives. Keep live traffic and replay namespaces separate. Historical projections may retain terminal jobs after the job-retention CLI removes their source rows.
+Wait for the command to finish successfully and save the `published` count from its JSON output. If it fails, choose another topic and retry. An interrupted run can leave a partial topic, and the tool refuses to reuse an existing one. The consumer requires the replay topic to exist before it starts.
+
+```sh
+docker compose run --rm --no-deps -e KAFKA_TOPIC=taskforge.replay.demo01 -e PROJECTION_NAMESPACE=retained_01 -e KAFKA_GROUP=taskforge-retained-01 consumer
+```
+
+In another terminal, check the snapshot consumer while it runs.
+
+```sh
+docker compose exec -T db psql -U taskforge_owner -d taskforge -c "SELECT lag, (SELECT count(*) FROM processed_events WHERE namespace='retained_01') AS processed, (SELECT count(*) FROM consumer_failures WHERE namespace='retained_01') AS quarantined FROM pipeline_health WHERE component='consumer:retained_01' AND available AND heartbeat_at > now() - interval '15 seconds'"
+```
+
+Wait for a row with zero lag, zero quarantined records and a processed count equal to `published`. Then stop the snapshot consumer with Ctrl+C. The snapshot excludes later changes and may include events for terminal jobs already removed by job retention. Long snapshots can delay vacuum, so use a maintenance window for large archives.
 
 ## Deployment boundaries
 

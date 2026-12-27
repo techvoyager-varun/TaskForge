@@ -1,7 +1,9 @@
 import 'dotenv/config';
 import pg from 'pg';
 import { setTimeout as delay } from 'node:timers/promises';
-import { kafka, ensureTopic, publishBatch, health } from './pipeline.js';
+import { kafka, ensureTopic, publishBatch, health, topic, replayPrefix } from './pipeline.js';
+if (topic.startsWith(replayPrefix))
+  throw new Error('The live publisher cannot deliver outbox events to a replay topic');
 const db = new pg.Pool({
   connectionString: process.env.DATABASE_URL,
   max: 3,

@@ -65,6 +65,8 @@ Use PostgreSQL's normal pg_dump/restore procedure for backups and verify restore
 
 Read [Redis](REDIS.md) and [Kafka](KAFKA.md) for failure behavior and executable replay commands. The Metrics page and authenticated /api/v1/infrastructure expose current Redis status, per-process cache counters, project outbox depth/age, deployment consumer lag and project execution/queue-wait p95. Unavailable lag is not rendered as zero. No Redis/Kafka host ports are published. Redis noeviction preserves active rate counters under memory pressure; API admission fails closed on Redis outage/OOM while existing C++ execution continues.
 
-The outbox, inbox, analytics and failure-marker tables currently retain all records independently of terminal-job retention. Monitor their disk usage. Kafka retains seven days and uses a single broker: replay older retained SQL events with the supplied snapshot tool. Back up PostgreSQL and Kafka volumes separately; do not infer end-to-end recovery from a single backup.
+The outbox, inbox, analytics and failure-marker tables retain records independently of terminal-job retention. Monitor their disk usage and back up PostgreSQL and Kafka volumes separately. Kafka uses one broker with seven-day retention.
+
+For an analytics rebuild, use a fresh namespace and Kafka group. The `live` namespace and `taskforge-analytics-live-v1` group are reserved for each other. To include older events, [create and verify a PostgreSQL outbox snapshot](KAFKA.md#replay-a-postgresql-outbox-snapshot) before relying on the rebuilt data. Check `consumer_failures` even at zero lag because quarantined records advance the consumer position.
 
 API SIGTERM ends SSE streams before closing HTTP/SQL connections. C++ uses bounded client I/O in addition to server timeouts. DNS resolution and arbitrary custom handlers are outside that deadline guarantee.

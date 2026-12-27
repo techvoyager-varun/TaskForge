@@ -205,6 +205,16 @@ test(
             key: 'oversized-version',
             value: JSON.stringify({ ...envelope(rows[0]!), state_version: '9223372036854775808' }),
           },
+          {
+            // A worker has no status to write into a project projection. Quarantine it
+            // before it can break the SQL transaction and stall the partition.
+            key: 'invalid-worker-scope',
+            value: JSON.stringify({
+              ...envelope(rows.find((row) => row.event_type === 'WORKER_OFFLINE')!),
+              event_id: randomUUID(),
+              project_id: p.id,
+            }),
+          },
         ],
       });
       live = await startConsumer(consumerDb, namespace, 'group-' + namespace, name);
@@ -239,7 +249,7 @@ test(
             [namespace],
           )
         ).rows[0].n,
-        2,
+        3,
       );
       // Deliver an earlier real record after the completed projection to exercise monotonic fencing.
       const old = rows.find((r) => r.aggregate_id === job.id && r.event_type === 'JOB_CREATED')!;
@@ -292,6 +302,7 @@ test(
         'unique late records cannot regress projection',
       );
       const bad = envelope(old);
+      assert.equal(bad.aggregate_type, 'job');
       bad.event_id = randomUUID();
       bad.project_id = randomUUID();
       bad.body.project_id = bad.project_id;
@@ -361,6 +372,13 @@ test(
       assert.deepEqual(await counts(namespace), await counts(replay));
       assert.equal(await observedLag(db, admin, replay, name), 0);
       const retainedTopic = 'taskforge.replay.' + randomUUID();
+      const retainedNamespace = 'retained_' + randomUUID().replaceAll('-', '');
+      // A typo must fail instead of creating an empty topic that reports zero lag.
+      await assert.rejects(
+        startConsumer(consumerDb, retainedNamespace, 'group-' + retainedNamespace, retainedTopic),
+        /Replay topic not found/,
+      );
+      assert.equal((await admin.listTopics()).includes(retainedTopic), false);
       const publisherUri = new URL(testDatabase!);
       publisherUri.searchParams.set('options', '-c role=taskforge_publisher');
       await promisify(execFile)(
@@ -371,7 +389,6 @@ test(
           timeout: 20000,
         },
       );
-      const retainedNamespace = 'retained_' + randomUUID().replaceAll('-', '');
       retained = await startConsumer(
         consumerDb,
         retainedNamespace,
