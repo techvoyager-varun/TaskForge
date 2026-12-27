@@ -9,8 +9,8 @@ jobs:
   typescript:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: 22
           cache: npm
@@ -21,7 +21,7 @@ jobs:
       - run: npm audit --audit-level=high
       - run: npm run build:pages
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5.0.1
         with:
           path: dist/pages
   publish:
@@ -38,15 +38,15 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5.0.1
   browser:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
       COMPOSE_PROJECT_NAME: taskforge-e2e
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: 22
           cache: npm
@@ -68,7 +68,7 @@ jobs:
       matrix:
         sanitizer: ['', address, thread]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
       - run: sudo apt-get update && sudo apt-get install -y cmake g++ libpq-dev nlohmann-json3-dev libgtest-dev
       - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DTASKFORGE_SANITIZER=${{ matrix.sanitizer }}
       - run: cmake --build build -j2
@@ -88,7 +88,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
       - run: docker compose -f compose.test.yml up --build --abort-on-container-exit --exit-code-from tests
       - if: always()
         run: docker compose -f compose.test.yml down -v
