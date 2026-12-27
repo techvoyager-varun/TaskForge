@@ -1,13 +1,8 @@
 import assert from 'node:assert/strict';
 import { randomBytes, createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import pg from 'pg';
 import { testDatabase } from '../support/config.js';
-let createApp: any;
-try {
-  createApp = (await import('../../apps/api/src/app.ts')).createApp;
-} catch {}
-assert.equal(typeof createApp, 'function', 'Express application must be implemented');
+import { createApp } from '../../apps/api/src/app.js';
 const connection = { connectionString: testDatabase };
 const admin = new pg.Pool(connection);
 const pool = new pg.Pool({ ...connection, options: '-c role=taskforge_api' });
@@ -39,6 +34,27 @@ try {
   const queue = await call('/queues', { name: 'default', concurrency_limit: 2 });
   assert.equal(queue.status, 201);
   const input = { queue_id: queue.body.data.id, type: 'sum', payload: { numbers: [2, 3, 7] } };
+  const echo = { ...input, type: 'echo' };
+  for (const payload of [{ nested: [{ bad: '\0' }] }, { '\0': true }, { bad: '\ud800' }])
+    assert.equal((await call('/jobs', { ...echo, payload })).status, 400);
+  for (const [body, type, status] of [
+    ['{', 'application/json', 400],
+    ['['.repeat(512) + ']'.repeat(512), 'application/json', 400],
+    [JSON.stringify({ message: 'x'.repeat(131072) }), 'application/json', 413],
+    [JSON.stringify(input), 'text/plain', 415],
+    [JSON.stringify(input), 'application/json; charset=ascii', 415],
+  ] as const) {
+    const response = await fetch(base + '/api/v1/jobs', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': type },
+      body,
+    });
+    assert.equal(response.status, status);
+    assert.equal((await response.json()).request_id, response.headers.get('X-Request-Id'));
+  }
+  assert.equal((await call('/jobs?q=%00')).status, 400);
+  assert.equal((await call('/jobs?status=')).status, 400);
+  assert.equal((await call('/jobs?cursor=')).status, 400);
   assert.equal(
     (await call('/jobs', input, token, { 'Idempotency-Key': '' })).status,
     400,
@@ -46,6 +62,10 @@ try {
   );
   const first = await call('/jobs', input, token, { 'Idempotency-Key': 'same-request' });
   assert.equal(first.status, 201);
+  assert.equal((await call('/jobs?q=SUM')).body.data.length, 1);
+  assert.equal((await call('/jobs?q=%25')).body.data.length, 0);
+  assert.equal((await call('/jobs?q=_')).body.data.length, 0);
+  assert.equal((await call('/jobs?q=' + first.body.data.id.slice(0, 8))).body.data.length, 1);
   const duplicate = await call('/jobs', input, token, { 'Idempotency-Key': 'same-request' });
   assert.equal(duplicate.status, 200);
   assert.equal(duplicate.body.data.id, first.body.data.id);
@@ -75,6 +95,10 @@ try {
   assert.equal(job.body.data.status, 'COMPLETED');
   assert.deepEqual(job.body.data.result, { sum: 12 });
   assert.equal(job.body.data.attempts.length, 1);
+  const unicode = { message: 'Hello 👋', nested: ['日本語'] };
+  const accepted = await call('/jobs', { ...echo, payload: unicode });
+  assert.equal(accepted.status, 201);
+  assert.deepEqual(accepted.body.data.payload, unicode);
   assert.ok((await call('/jobs/' + first.body.data.id + '/logs')).body.data.length >= 2);
   const workflow = await call('/workflows', {
     name: 'diamond',

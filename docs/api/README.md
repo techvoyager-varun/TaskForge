@@ -30,7 +30,9 @@ Outside this prefix, `/health/live` checks the HTTP process. `/health/ready` ret
 
 ## Inputs
 
-Job body: `queue_id` UUID, `type`, handler-specific `payload`, optional `priority` (-100..100), `max_attempts` (1..20), `timeout_ms` (100..3,600,000), and `available_at` (ISO timestamp). Defaults: priority 0, three attempts, 30-second deadline, immediate availability. Unknown top-level properties are rejected. Body limit: 128 KiB.
+Send JSON as `application/json`. Unsupported body formats and encodings return 415. Requests over 128 KiB return 413. Nesting is limited to 64 containers. Strings and keys must contain valid Unicode without NUL characters.
+
+Jobs require a `queue_id` UUID and `type`. Supply the handler-specific `payload` and optional `priority` (-100..100), `max_attempts` (1..20), `timeout_ms` (100..3,600,000), and `available_at` (ISO timestamp). Defaults are priority 0, three attempts, a 30-second deadline and immediate availability. Unknown top-level properties are rejected.
 
 - `noop`: `{}`
 - `echo`: a JSON object, returned as the result

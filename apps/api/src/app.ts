@@ -11,6 +11,22 @@ import { workflowsRouter } from './workflows.js';
 import { operationsRouter } from './operations.js';
 import { HttpError } from './errors.js';
 const logger = pino({ level: process.env.LOG_LEVEL ?? 'info' });
+
+// Bound recursion before the handler schemas and canonical JSON traverse the
+// body. PostgreSQL jsonb cannot store NUL or unpaired UTF-16 surrogates.
+function validateJson(value: unknown, depth = 0): void {
+  if (typeof value === 'string') {
+    if (/[\u0000\uD800-\uDFFF]/u.test(value))
+      throw new HttpError(400, 'invalid_body', 'JSON contains an unsupported character');
+  } else if (value !== null && typeof value === 'object') {
+    if (depth >= 64) throw new HttpError(400, 'invalid_body', 'JSON nesting exceeds 64 levels');
+    for (const [key, child] of Object.entries(value)) {
+      validateJson(key);
+      validateJson(child, depth + 1);
+    }
+  }
+}
+
 export function createApp(
   pool: pg.Pool,
   webDirectory?: string,
@@ -74,7 +90,6 @@ export function createApp(
         message: { error: { code: 'rate_limited', message: 'Too many requests; retry later' } },
       }),
   );
-  app.use(express.json({ limit: '128kb', strict: true }));
   app.use('/api/v1', async (req, res, next) => {
     res.set('Cache-Control', 'private, no-store');
     const auth = req.get('Authorization');
@@ -88,6 +103,19 @@ export function createApp(
     if (!project.rows[0]) throw new HttpError(401, 'unauthorized', 'Invalid project token');
     res.locals.project = project.rows[0];
     res.locals.tokenHash = tokenHash;
+    next();
+  });
+  app.use('/api/v1', express.json({ limit: '128kb', strict: true }), (req, _res, next) => {
+    if (
+      req.body === undefined &&
+      (Number(req.get('content-length')) > 0 || req.get('transfer-encoding'))
+    )
+      throw new HttpError(
+        415,
+        'unsupported_media_type',
+        'Send the request body as application/json',
+      );
+    validateJson(req.body);
     next();
   });
   app.use('/api/v1/jobs', jobsRouter(pool, options.redis));
@@ -128,15 +156,24 @@ export function createApp(
       const code = (error as { code?: string }).code;
       const status = (error as { status?: number }).status;
       if (code === '23505') {
-        res.status(409).json({ error: { code: 'conflict', message: 'Resource already exists' } });
+        res.status(409).json({
+          error: { code: 'conflict', message: 'Resource already exists' },
+          request_id: res.locals.requestId,
+        });
         return;
       }
-      if (status === 400 || status === 413) {
+      if (status === 400 || status === 413 || status === 415) {
         res.status(status).json({
           error: {
-            code: 'invalid_body',
-            message: status === 413 ? 'Request exceeds 128 KB' : 'Invalid JSON body',
+            code: status === 415 ? 'unsupported_media_type' : 'invalid_body',
+            message:
+              status === 415
+                ? 'Unsupported request encoding'
+                : status === 413
+                  ? 'Request exceeds 128 KiB'
+                  : 'Invalid request',
           },
+          request_id: res.locals.requestId,
         });
         return;
       }
