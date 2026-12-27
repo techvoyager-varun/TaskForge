@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { randomBytes, createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import pg from 'pg';
 import { testDatabase } from '../support/config.js';
 import { createApp } from '../../apps/api/src/app.js';
@@ -101,6 +100,44 @@ try {
   const draft = await api('/workflows', input);
   await api('/workflows/' + draft.body.data.id + '/cancel', {});
   await terminal(draft.body.data.id, 'CANCELLED');
+  const scheduled = new Date(Date.now() + 3600000).toISOString();
+  const large = await api('/workflows', {
+    name: 'Batch % import',
+    queue_id: queue.id,
+    nodes: Array.from({ length: 200 }, (_, i) => ({
+      key: 'n' + i,
+      type: 'echo',
+      payload: { index: i },
+      available_at: scheduled,
+    })),
+    edges: Array.from({ length: 2000 }, (_, i) => ({
+      from: 'n' + Math.floor(i / 100),
+      to: 'n' + (100 + (i % 100)),
+    })),
+  });
+  assert.equal(large.status, 201);
+  const batchId = large.body.data.id;
+  const filtered = await api('/workflows?q=batch%20%25&status=DRAFT&queue_id=' + queue.id);
+  assert.deepEqual(
+    filtered.body.data.map((row: { id: string }) => row.id),
+    [batchId],
+  );
+  assert.equal(filtered.body.data[0].total_nodes, 200);
+  assert.deepEqual((await api('/workflows?queue_id=' + crypto.randomUUID())).body.data, []);
+  assert.equal((await api('/workflows/' + batchId + '/executions?status=DRAFT')).status, 400);
+  await api('/workflows/' + batchId + '/cancel', {});
+  const cancelled = await terminal(batchId, 'CANCELLED');
+  assert.equal(cancelled.nodes.filter((node: any) => node.status === 'CANCELLED').length, 200);
+  const copy = await api('/workflows/' + batchId + '/retry', {});
+  assert.equal(copy.status, 201);
+  const cloned = await terminal(copy.body.data.id, 'DRAFT');
+  assert.equal(cloned.nodes.length, 200);
+  assert.equal(cloned.edges.length, 2000);
+  for (const node of cloned.nodes) {
+    assert.equal(new Date(node.available_at).toISOString(), scheduled);
+    assert.equal(node.node_key, 'n' + node.payload.index);
+    assert.equal(node.status, 'PENDING');
+  }
   console.log(
     'PASS: diamond ordering, draft isolation, retry lineage/history, failure propagation, workflow cancellation',
   );

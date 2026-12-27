@@ -42,6 +42,10 @@ Jobs require a `queue_id` UUID and `type`. Supply the handler-specific `payload`
 
 Workflows contain 1..200 nodes and up to 2,000 directed edges. Each node's handler contract is validated before the creation transaction. Duplicate keys, duplicate edges, unknown references, self-cycles and multi-node cycles are rejected. Graph structure is immutable after creation. A workflow currently represents one execution; retries create related execution records.
 
+On retry, nodes that never received an assignment keep their original schedule. Other nodes start with a fresh attempt budget and no inherited retry delay. Workflow detail reads return the graph and execution status from the same database snapshot.
+
+Use `q` to match case-insensitive text in a handler or workflow name, or the beginning of an ID. Both list endpoints accept `status` and `queue_id`. The execution history endpoint accepts only `limit` and `cursor`.
+
 ## Errors and limits
 
 Errors use an `error` object with `code` and `message`; validation errors also include `details`. Most errors carry a `request_id` also returned through `X-Request-Id`. Unknown project resources return 404, preventing disclosure of another project's IDs. Malformed inputs return 400; unauthorized requests 401; conflicting idempotency keys/state 409; rate/quota limits 429; unconfirmed database operations 503.

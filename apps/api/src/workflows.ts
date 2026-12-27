@@ -36,29 +36,28 @@ async function createWorkflow(
     'INSERT INTO workflows(project_id,name,root_workflow_id) VALUES($1,$2,$3) RETURNING *',
     [project, input.name, root ?? null],
   );
-  const ids = new Map(input.nodes.map((node) => [node.key, randomUUID()]));
-  for (const node of input.nodes)
+  // Keep the project quota lock for two set-based inserts even at the 200-node,
+  // 2,000-edge limit. Both inserts and their outbox triggers commit together.
+  const nodes = input.nodes.map((node) => ({ ...node, id: randomUUID() }));
+  const ids = new Map(nodes.map((node) => [node.key, node.id]));
+  const edges = input.edges.map((edge) => ({
+    parent_id: ids.get(edge.from),
+    child_id: ids.get(edge.to),
+  }));
+  await client.query(
+    `INSERT INTO jobs(id,project_id,queue_id,workflow_id,node_key,type,payload,priority,
+                       max_attempts,timeout_ms,available_at,status)
+     SELECT id,$1,$2,$3,key,type,payload,priority,max_attempts,timeout_ms,
+            COALESCE(available_at,now()),'PENDING'
+     FROM jsonb_to_recordset($4::jsonb) AS n(id uuid,key text,type text,payload jsonb,
+          priority int,max_attempts int,timeout_ms int,available_at timestamptz)`,
+    [project, input.queue_id, workflow!.id, JSON.stringify(nodes)],
+  );
+  if (edges.length)
     await client.query(
-      `INSERT INTO jobs(id,project_id,queue_id,workflow_id,node_key,type,payload,priority,max_attempts,timeout_ms,available_at,status)
-  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,COALESCE($11::timestamptz,now()),'PENDING')`,
-      [
-        ids.get(node.key),
-        project,
-        input.queue_id,
-        workflow!.id,
-        node.key,
-        node.type,
-        JSON.stringify(node.payload),
-        node.priority,
-        node.max_attempts,
-        node.timeout_ms,
-        node.available_at ?? null,
-      ],
-    );
-  for (const edge of input.edges)
-    await client.query(
-      'INSERT INTO workflow_edges(workflow_id,parent_id,child_id) VALUES($1,$2,$3)',
-      [workflow!.id, ids.get(edge.from), ids.get(edge.to)],
+      `INSERT INTO workflow_edges(workflow_id,parent_id,child_id)
+       SELECT $1,parent_id,child_id FROM jsonb_to_recordset($2::jsonb) AS e(parent_id uuid,child_id uuid)`,
+      [workflow!.id, JSON.stringify(edges)],
     );
   await client.query(
     "INSERT INTO audit_events(project_id,action,resource_id) VALUES($1,'workflow.create',$2)",
@@ -68,15 +67,13 @@ async function createWorkflow(
 }
 export function workflowsRouter(pool: pg.Pool) {
   const router = Router();
-  router.post('/', async (req, res) =>
-    res
-      .status(201)
-      .json({
-        data: await transaction(pool, (client) =>
-          createWorkflow(client, res.locals.project.id, workflowSchema.parse(req.body)),
-        ),
-      }),
-  );
+  router.post('/', async (req, res) => {
+    const input = workflowSchema.parse(req.body);
+    const data = await transaction(pool, (client) =>
+      createWorkflow(client, res.locals.project.id, input),
+    );
+    res.status(201).json({ data });
+  });
   router.get('/', async (req, res) => {
     const filter = listSchema.parse(req.query);
     const cursor = decodeCursor(filter.cursor);
@@ -85,12 +82,17 @@ export function workflowsRouter(pool: pg.Pool) {
     const result = await pool.query<WorkflowRow>(
       `SELECT f.*,f.created_at::text AS cursor_created_at,count(j.id)::integer AS total_nodes,count(j.id) FILTER(WHERE j.status='COMPLETED')::integer AS completed_nodes
    FROM workflows f LEFT JOIN jobs j ON j.workflow_id=f.id WHERE f.project_id=$1 AND ($2::text IS NULL OR f.status=$2)
-   AND ($3::timestamptz IS NULL OR (f.created_at,f.id)<($3::timestamptz,$4::uuid)) GROUP BY f.id ORDER BY f.created_at DESC,f.id DESC LIMIT $5`,
+   AND ($3::timestamptz IS NULL OR (f.created_at,f.id)<($3::timestamptz,$4::uuid))
+   AND ($5::text IS NULL OR strpos(lower(f.name),lower($5))>0 OR starts_with(f.id::text,lower($5)))
+   AND ($6::uuid IS NULL OR j.queue_id=$6)
+   GROUP BY f.id ORDER BY f.created_at DESC,f.id DESC LIMIT $7`,
       [
         res.locals.project.id,
         filter.status ?? null,
         cursor?.created_at ?? null,
         cursor?.id ?? null,
+        filter.q ?? null,
+        filter.queue_id ?? null,
         filter.limit + 1,
       ],
     );
@@ -100,20 +102,20 @@ export function workflowsRouter(pool: pg.Pool) {
     const id = z.uuid().parse(req.params.id);
     const {
       rows: [workflow],
-    } = await pool.query('SELECT * FROM workflows WHERE id=$1 AND project_id=$2', [
-      id,
-      res.locals.project.id,
-    ]);
+    } = await pool.query(
+      `SELECT f.*,
+         (SELECT json_agg(n ORDER BY n.created_at,n.node_key) FROM (
+           SELECT id,node_key,type,status,queue_id,priority,max_attempts,timeout_ms,payload,
+                  available_at,created_at,finished_at FROM jobs WHERE workflow_id=f.id
+         ) n) AS nodes,
+         COALESCE((SELECT json_agg(json_build_object('parent_id',e.parent_id,'child_id',e.child_id)
+                    ORDER BY e.parent_id,e.child_id) FROM workflow_edges e WHERE e.workflow_id=f.id),
+                  '[]'::json) AS edges
+       FROM workflows f WHERE f.id=$1 AND f.project_id=$2`,
+      [id, res.locals.project.id],
+    );
     if (!workflow) throw new HttpError(404, 'workflow_not_found', 'Workflow not found');
-    const nodes = await pool.query(
-      'SELECT id,node_key,type,status,queue_id,priority,max_attempts,timeout_ms,payload,available_at,created_at,finished_at FROM jobs WHERE workflow_id=$1 ORDER BY created_at,node_key',
-      [id],
-    );
-    const edges = await pool.query(
-      'SELECT parent_id,child_id FROM workflow_edges WHERE workflow_id=$1',
-      [id],
-    );
-    res.json({ data: { ...workflow, nodes: nodes.rows, edges: edges.rows } });
+    res.json({ data: workflow });
   });
   router.post('/:id/run', async (req, res) => {
     const id = z.uuid().parse(req.params.id);
@@ -148,12 +150,11 @@ export function workflowsRouter(pool: pg.Pool) {
         res.locals.project.id,
       ]);
       if (!workflow) throw new HttpError(404, 'workflow_not_found', 'Workflow not found');
-      const jobs = await client.query<{ id: string }>(
-        'SELECT id FROM jobs WHERE workflow_id=$1 ORDER BY id',
-        [id],
+      await client.query(
+        `SELECT cancel_job($1::uuid, id)
+         FROM (SELECT id FROM jobs WHERE workflow_id=$2 ORDER BY id) AS targets`,
+        [res.locals.project.id, id],
       );
-      for (const job of jobs.rows)
-        await client.query('SELECT cancel_job($1::uuid,$2::uuid)', [res.locals.project.id, job.id]);
       if (workflow.status === 'DRAFT')
         await client.query("UPDATE workflows SET status='CANCELLED' WHERE id=$1", [id]);
     });
@@ -189,6 +190,9 @@ export function workflowsRouter(pool: pg.Pool) {
           priority: node.priority,
           max_attempts: node.max_attempts,
           timeout_ms: node.timeout_ms,
+          // Keep the schedule for unstarted nodes. A previous attempt's retry
+          // backoff belongs to that execution alone.
+          available_at: node.attempt_no === 0 ? node.available_at.toISOString() : undefined,
         })),
         edges: edges.rows,
       });
@@ -216,7 +220,7 @@ export function workflowsRouter(pool: pg.Pool) {
   });
   router.get('/:id/executions', async (req, res) => {
     const id = z.uuid().parse(req.params.id);
-    const filter = listSchema.parse(req.query);
+    const filter = listSchema.pick({ limit: true, cursor: true }).parse(req.query);
     const cursor = decodeCursor(filter.cursor);
     const {
       rows: [workflow],
