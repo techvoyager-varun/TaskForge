@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import pg from 'pg';
 import { testDatabase } from '../support/config.js';
 const options = { connectionString: testDatabase };
@@ -8,6 +7,23 @@ const a = new pg.Client(options),
 await a.connect();
 await b.connect();
 const gate = '8761234998';
+async function waitForBlock(pid, message) {
+  const end = Date.now() + 3000;
+  while (Date.now() < end) {
+    const lock = await a.query('SELECT pg_backend_pid() = ANY(pg_blocking_pids($1)) AS blocked', [
+      pid,
+    ]);
+    if (lock.rows[0].blocked) return;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  assert.fail(message);
+}
+async function waitForExpiry(id) {
+  await a.query(
+    'SELECT pg_sleep(greatest(0,extract(epoch FROM lease_until-clock_timestamp()))+0.05) FROM jobs WHERE id=$1',
+    [id],
+  );
+}
 try {
   await a.query('BEGIN');
   const p = (
@@ -48,20 +64,7 @@ try {
   await a.query('SELECT pg_advisory_lock($1::bigint)', [gate]);
   const pid = (await b.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
   const waiting = b.query('SELECT * FROM qa_next_assignment($1)', [w.id]);
-  let blocked = false;
-  const end = Date.now() + 3000;
-  while (Date.now() < end) {
-    const lock = await a.query(
-      "SELECT 1 FROM pg_locks WHERE pid=$1 AND locktype='advisory' AND NOT granted",
-      [pid],
-    );
-    if (lock.rowCount) {
-      blocked = true;
-      break;
-    }
-    await new Promise((r) => setTimeout(r, 20));
-  }
-  assert.ok(blocked, 'second lane must pause after taking its stale SELECT snapshot');
+  await waitForBlock(pid, 'second lane must pause after taking its stale SELECT snapshot');
   assert.equal((await a.query('SELECT * FROM next_assignment($1)', [w.id])).rows.length, 1);
   await a.query('SELECT pg_advisory_unlock($1::bigint)', [gate]);
   const duplicate = await waiting;
@@ -71,7 +74,43 @@ try {
     'stale join snapshot must not return an already accepted current attempt',
   );
   console.log('PASS: deterministic READ COMMITTED acceptance race is rejected');
+
+  // A lock-only transaction leaves no new row version for PostgreSQL to recheck.
+  // Start renewal while valid, then release the row only after its lease expires.
+  await a.query("UPDATE jobs SET lease_until=clock_timestamp()+interval '1 second' WHERE id=$1", [
+    j.id,
+  ]);
+  await a.query('BEGIN');
+  await a.query('SELECT id FROM jobs WHERE id=$1 FOR UPDATE', [j.id]);
+  const renewal = b.query('SELECT renew_lease($1,$2,1) AS state', [j.id, w.id]);
+  await waitForBlock(pid, 'renewal must be waiting on the job lock');
+  await waitForExpiry(j.id);
+  await a.query('COMMIT');
+  assert.equal(
+    (await renewal).rows[0].state,
+    null,
+    'a blocked renewal must not revive an expired lease',
+  );
+  console.log('PASS: renewal rechecks expiry after acquiring the row lock');
+
+  await a.query('SELECT maintain_jobs()');
+  await a.query('UPDATE workers SET draining=false,heartbeat_at=clock_timestamp() WHERE id=$1', [
+    w.id,
+  ]);
+  await a.query("INSERT INTO jobs(project_id,queue_id,type,timeout_ms) VALUES($1,$2,'noop',1000)", [
+    p.id,
+    q.id,
+  ]);
+  const next = (await a.query('SELECT * FROM dispatch_job($1)', [w.id])).rows[0];
+  await a.query('SELECT pg_advisory_lock($1::bigint)', [gate]);
+  const acceptance = b.query('SELECT * FROM qa_next_assignment($1)', [w.id]);
+  await waitForBlock(pid, 'assignment must pause between candidate selection and row locking');
+  await waitForExpiry(next.job_id);
+  await a.query('SELECT pg_advisory_unlock($1::bigint)', [gate]);
+  assert.equal((await acceptance).rowCount, 0, 'an expired assignment must not start a handler');
+  console.log('PASS: acceptance rechecks expiry after selecting an eligible candidate');
 } finally {
+  await a.query('ROLLBACK').catch(() => {});
   await a.query('SELECT pg_advisory_unlock($1::bigint)', [gate]).catch(() => {});
   await a.query('DROP FUNCTION IF EXISTS qa_next_assignment(uuid)').catch(() => {});
   await a.query('DROP FUNCTION IF EXISTS qa_acceptance_gate(timestamptz)').catch(() => {});
