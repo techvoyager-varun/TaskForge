@@ -19,6 +19,8 @@ Projects have hashed API tokens and contain queues. Jobs have a queue, type, val
 
 ## Lease protocol
 
+Each scheduler offers one job per eligible worker per round. A worker gets another turn in the same poll only after a successful assignment with capacity left. An empty queue therefore costs one dispatch attempt per worker. Competing schedulers can interleave their rounds, so exact balance is not guaranteed across the cluster.
+
 1. **Dispatch.** The scheduler locks a live worker, checks its capacity, locks an eligible queue and rechecks the queue limit. It selects a ready job with `FOR UPDATE SKIP LOCKED`. In one transaction, it increments the attempt number, sets the job to `RUNNING` and inserts an `ASSIGNED` attempt. A lease lasts up to six seconds and cannot extend beyond the execution deadline.
 2. **Acceptance.** After locking the job, `next_assignment` rechecks the deadline and lease. It returns work only if it changes the current attempt from `ASSIGNED` to `RUNNING`. This prevents two lanes reading the same snapshot from both starting the handler.
 3. **Renewal and completion.** [Migration 006](../../database/migrations/006_lease_fencing.sql) requires an accepted attempt with the current worker ID and attempt number. The procedures check expiry **after** taking the job lock. A renewal that waits past expiry cannot revive the lease. If cancellation commits first, the worker can no longer extend the lease or record success.

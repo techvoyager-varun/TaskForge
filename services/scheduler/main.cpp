@@ -1,6 +1,30 @@
 #include <taskforge/database.hpp>
 #include <taskforge/runtime.hpp>
-#include <thread>
+#include <queue>
+
+namespace {
+void dispatch_rounds(taskforge::Database& database) {
+    using namespace taskforge;
+    const auto workers = database.query(
+        "SELECT id,capacity FROM workers WHERE NOT draining "
+        "AND heartbeat_at>clock_timestamp()-interval '10 seconds' ORDER BY heartbeat_at,id");
+    struct Candidate { int row; int slots; };
+    std::queue<Candidate> candidates;
+    for (int i = 0; i < workers.rows() && !interrupted; ++i)
+        candidates.push({i, std::stoi(workers.get(i, 1))});
+
+    // Offer one job per worker per round. Requeue only successful candidates
+    // with remaining slots, so an empty queue costs one probe per worker.
+    while (!candidates.empty() && !interrupted) {
+        const auto [row, slots] = candidates.front();
+        candidates.pop();
+        const auto assigned = database.query("SELECT * FROM dispatch_job($1::uuid)", {workers.get(row, 0)});
+        if (!assigned.rows()) continue;
+        log("job.assigned", {{"job_id", assigned.get(0, 0)}, {"attempt", assigned.get(0, 1)}});
+        if (slots > 1) candidates.push({row, slots - 1});
+    }
+}
+}
 
 int main() {
     using namespace taskforge;
@@ -13,15 +37,7 @@ int main() {
                 Database database(uri);
                 while (!interrupted) {
                     database.query("SELECT maintain_jobs()");
-                    const auto workers = database.query("SELECT id,capacity FROM workers WHERE NOT draining AND heartbeat_at>clock_timestamp()-interval '10 seconds' ORDER BY heartbeat_at,id");
-                    for (int i = 0; i < workers.rows() && !interrupted; ++i) {
-                        const int slots = std::stoi(workers.get(i, 1));
-                        for (int slot = 0; slot < slots && !interrupted; ++slot) {
-                            auto assigned = database.query("SELECT * FROM dispatch_job($1::uuid)", {workers.get(i, 0)});
-                            if (!assigned.rows()) break;
-                            log("job.assigned", {{"job_id", assigned.get(0, 0)}, {"attempt", assigned.get(0, 1)}});
-                        }
-                    }
+                    dispatch_rounds(database);
                     pause({}, std::chrono::milliseconds(100));
                 }
             } catch (const std::exception& error) {

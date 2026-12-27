@@ -1,6 +1,7 @@
 import test, { before, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { once } from 'node:events';
 import { promisify } from 'node:util';
 import { readFile } from 'node:fs/promises';
 import pg from 'pg';
@@ -57,6 +58,46 @@ for (const file of ['database.sql', 'reliability.sql', 'retry-quota.sql'])
       await db.end();
     }
   });
+test(
+  'one scheduler spreads a ready batch across workers before filling their remaining slots',
+  { timeout: 15000 },
+  async () => {
+    const db = new pg.Client({ connectionString: testDatabase });
+    await db.connect();
+    let scheduler: ReturnType<typeof startEngine> | undefined;
+    try {
+      // Register two workers without execution lanes so completions cannot affect distribution.
+      await db.query(`
+        WITH project AS (
+          INSERT INTO projects(name,token_hash) VALUES('batch-test',repeat('a',64)) RETURNING id
+        ), queue AS (
+          INSERT INTO queues(project_id,name,concurrency_limit)
+          SELECT id,'default',4 FROM project RETURNING project_id,id
+        )
+        INSERT INTO jobs(project_id,queue_id,type,priority)
+        SELECT project_id,id,'noop',n FROM queue CROSS JOIN generate_series(1,4) AS batch(n);
+        SELECT register_worker(gen_random_uuid(),'batch-worker-' || n,4) FROM generate_series(1,2) AS workers(n);
+      `);
+      scheduler = startEngine('scheduler');
+      const owners = await until(
+        async () => {
+          const { rows } = await db.query<{ worker_id: string }>(
+            `SELECT a.worker_id FROM job_attempts a JOIN jobs j ON j.id=a.job_id
+             WHERE a.attempt_no=1 ORDER BY j.priority DESC`,
+          );
+          if (rows.length === 4) return rows.map((row) => row.worker_id);
+        },
+        'first assignments for all four jobs',
+        8000,
+      );
+      assert.notEqual(owners[0], owners[1], 'both workers should receive work in the first round');
+      assert.deepEqual(owners.slice(2), owners.slice(0, 2), 'each worker should receive two jobs');
+    } finally {
+      if (scheduler) await stopProcess(scheduler.child);
+      await db.end();
+    }
+  },
+);
 test(
   'two schedulers and two workers honor queue capacity and recover a killed worker',
   { timeout: 60000 },
@@ -149,7 +190,6 @@ test(
   async () => {
     const { createServer, connect } = await import('node:net');
     const { spawn } = await import('node:child_process');
-    const { once } = await import('node:events');
     const { resolve } = await import('node:path');
     const destination = new URL(testDatabase!);
     let blackhole = false;
