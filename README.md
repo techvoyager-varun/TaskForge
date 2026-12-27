@@ -1,118 +1,196 @@
-# TaskForge
+<h1 align="center">
+  <img src="apps/web/public/flame.svg" width="34" height="34" alt=""> TaskForge
+</h1>
 
-**A distributed job queue and workflow engine built with C++20, PostgreSQL, and TypeScript.** TaskForge implements scheduling, renewable leases, retry handling, and dependency coordination. An expense reporting app puts those mechanisms to work.
+<p align="center">
+  <strong>Distributed job queue and workflow engine built with C++20, PostgreSQL and TypeScript</strong>
+</p>
 
-[**Try the expense report**](https://techvoyager-varun.github.io/TaskForge/) · [Run the cluster](#run-locally) · [API](docs/api/README.md) · [Test suite](docs/TESTING.md) · [CI results](https://github.com/techvoyager-varun/TaskForge/actions/workflows/build.yml)
+<p align="center">
+  <a href="https://github.com/techvoyager-varun/TaskForge/actions/workflows/build.yml"><img src="https://github.com/techvoyager-varun/TaskForge/actions/workflows/build.yml/badge.svg?branch=main" alt="Build and verify on main"></a>
+</p>
 
-![TaskForge expense report with category totals and worker assignments](docs/screenshots/expense-report.png)
+<p align="center">
+  <a href="https://techvoyager-varun.github.io/TaskForge/"><strong>Try the browser demo</strong></a> ·
+  <a href="#run-locally">Run the cluster</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="docs/api/README.md">API reference</a> ·
+  <a href="#benchmarks">Benchmarks</a>
+</p>
+
+Submit background jobs over HTTP, run independent tasks in parallel and track every attempt in a React dashboard. If a worker disappears, TaskForge can reassign the job and reject a late result from the original worker.
 
 ## Try a real workflow
 
-The public app starts with 17 sample transactions. Add an expense or import a CSV with `Category` and `Amount` columns. Expand a category to inspect its entries, then export the category totals. Refunds use negative numbers. The currency selector changes the display label only.
+The [expense report](https://techvoyager-varun.github.io/TaskForge/) turns **17 transactions into six jobs**. Five jobs calculate category totals. The sixth waits for all five to succeed, then adds the original amounts. The report checks each result against the input before enabling CSV export.
 
-| Version                                                        | Where the work runs                                                          | What you can inspect                                                                                 |
-| -------------------------------------------------------------- | ---------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| [GitHub Pages](https://techvoyager-varun.github.io/TaskForge/) | Up to two Web Workers in the browser                                         | Category results, worker assignments and a CSV download. No account or upload to a server.           |
-| [Local stack](#run-locally)                                    | Choose **Run on cluster** to submit a workflow to PostgreSQL and C++ workers | Job attempts, logs, queue capacity, retry history, worker IDs and pipeline metrics in **Dashboard**. |
+<p align="center">
+  <a href="docs/screenshots/expense-report.png"><img src="docs/screenshots/expense-report.png" width="380" alt="Expense report showing $1,964.90 and the C++ worker assigned to each category"></a>
+  <a href="apps/web/public/workflow.png"><img src="apps/web/public/workflow.png" width="380" alt="Workflow inspector showing five category jobs converging on the final total"></a>
+</p>
 
-The sample creates five independent category jobs and one final job. Each uses the same `sum` contract with integer cents. The last job waits for all categories, then sums the original amounts. The app verifies the worker results against the input before enabling export. The expected total is **$1,964.90**.
+<p align="center"><em>The expense report and its six-job workflow from the same local run. Select an image to enlarge it.</em></p>
 
-The browser accepts one currency per report, up to 2,000 entries, 20 categories and a 2 MiB CSV. It discards extra columns. The cluster receives amounts and anonymous node keys. File names and category labels stay in the browser. Export before leaving the report. Submitted workflows and their numeric payloads remain in the project.
+- **Browser demo** — Open the sample or import a CSV with `Category` and `Amount` columns. Web Workers calculate on your device. Your file stays in the browser. Export the report before leaving.
+- **Local cluster** — Choose **Run on cluster** to use the C++ workers. The project stores the numeric amounts and anonymous job keys. File names and category labels stay in the browser.
 
 <details>
-<summary>Inspect the completed workflow and the operations dashboard</summary>
+<summary>CSV format and limits</summary>
 
-![Six real sum jobs with the total waiting for all five categories](apps/web/public/workflow.png)
+```csv
+Category,Amount
+Groceries,42.50
+Transport,12.00
+Groceries,-2.50
+```
 
-![Operations dashboard during a local batch run](docs/screenshots/dashboard.png)
+Negative amounts represent refunds. This example totals **52.00**. Use one currency per file. The currency selector changes formatting only. The importer accepts up to 2,000 entries, 20 categories and 2 MiB per file. It ignores extra columns.
+
+</details>
+
+## Run locally
+
+Install Git, Node.js 22.12 or later and Docker Compose v2 with Linux containers. Docker builds the C++ binaries and starts PostgreSQL, Redis and Kafka.
+
+```sh
+git clone https://github.com/techvoyager-varun/TaskForge.git
+cd TaskForge
+node scripts/setup-env.mjs
+docker compose up --build --wait --scale worker=2 --scale scheduler=2
+docker compose run --rm -T admin "Demo"
+```
+
+The last command creates a project and prints `project_id`, `queue_id` and a private `token`. Save the token securely. Run the admin command again only when you want another project.
+
+1. Open the [local report](http://127.0.0.1:3000/). It starts in browser mode.
+2. Choose **Run on cluster**, paste your token and select **Start workflow**.
+3. Look for **C++ workers**, **6 / 6 jobs** and **$1,964.90**. Worker IDs depend on scheduling.
+4. Open **Dashboard → Workflows → Expense report** in the same tab. Select `total` to verify the stored result of `196490` cents and inspect the attempt history.
+
+**Test automatic recovery.** In the [dashboard](http://127.0.0.1:3000/#connect), choose **Submit job**, select `fail` and enter `{"fail_until_attempt": 1}` as the payload. Leave **Maximum attempts** at three. Open the job to see the first failure and the successful second attempt. Submit a new job with one attempt to see it in **Dead letters**.
+
+<details>
+<summary>Operations dashboard</summary>
+
+![Dashboard showing completed jobs, running jobs, backlog, dead letters and queue capacity](docs/screenshots/dashboard.png)
+
+**Overview** streams project activity through Server-Sent Events. **Workers** shows heartbeats and available capacity. **Metrics** shows completion latency, throughput, cache performance and event delivery.
+
+</details>
+
+<details>
+<summary>Check services, change ports or stop the cluster</summary>
+
+```sh
+docker compose ps
+docker compose logs --tail 50 api scheduler worker
+docker compose stop
+```
+
+The API binds to `127.0.0.1`. If port 3000 is busy, set `HTTP_PORT=3001` in `.env` before starting Compose and adjust the URLs. [Readiness](http://127.0.0.1:3000/health/ready) checks PostgreSQL and a Redis write. The `migrate` and `kafka-init` containers exit after setup.
+
+Stopping preserves the data volumes. Keep the generated `.env` credentials with the database volume. To restart, repeat the `docker compose up` command above.
 
 </details>
 
 ## Architecture
 
 ```mermaid
-flowchart LR
-    U[Client / React dashboard] -->|Authenticated REST + SSE| A[Express API]
-    A -->|Durable submission| P[(PostgreSQL)]
-    S[C++ scheduler instances] -->|Transactional assignment / recovery| P
-    W[C++ workers / bounded thread pools] -->|Accept / renew / fenced completion| P
-    P -->|Assigned jobs| W
-    A -->|Admission and versioned cache| R[(Redis)]
-    P -->|Transactional outbox| B[Publisher]
-    B --> K[Kafka]
-    K --> C[Analytics consumer]
-    C -->|Idempotent projection| P
+flowchart TD
+    UI["React / API client"] <-->|REST and SSE| API["Express API"]
+    API <-->|Rate limits and cache| Redis[(Redis)]
+    API <-->|Jobs and results| DB[(PostgreSQL)]
+    S["C++ schedulers"] <-->|Assign and recover| DB
+    W["C++ workers"] <-->|Accept, renew and finish| DB
+    DB -->|Outbox| P[Publisher]
+    P --> K[Kafka] --> C[Analytics consumer]
+    C -->|Update analytics| DB
+
+    classDef engine fill:#222939,stroke:#525e76,color:#fff
+    classDef storage fill:#fff1e9,stroke:#e06c39,color:#812e10
+    classDef events fill:#e7f7f4,stroke:#349887,color:#105d50
+    class API,S,W engine
+    class DB,Redis storage
+    class P,K,C events
 ```
 
-PostgreSQL is the source of truth. The C++ scheduler grants leases using worker and queue row locks plus `FOR UPDATE SKIP LOCKED`. Workers renew leases and submit outcomes with an increasing attempt number. Stale or expired completions cannot overwrite the current attempt. Services communicate through constrained database procedures; workers do not expose HTTP execution endpoints.
+**PostgreSQL coordinates execution.** The API commits each job before acknowledging it. [Schedulers](services/scheduler/main.cpp) and [workers](services/worker/main.cpp) call [database procedures](database/migrations) directly. Redis shares request limits across API replicas and caches job details by project, job and state version.
 
-**Execution is at least once.** A crash after an external side effect but before durable completion can cause that effect to repeat. Submission idempotency avoids duplicate job records; application handlers still need an idempotency strategy for their external effects.
+**Kafka carries lifecycle events.** Each job transition writes an event in the same transaction. A publisher delivers it to Kafka. The analytics consumer deduplicates event IDs and ignores older versions when updating its view. If Kafka goes offline, events accumulate in the outbox while workers continue processing jobs.
 
-## Run locally
+### How a job survives a worker crash
 
-Requires Git, Node.js 22.12+ (for the setup script or local development), and Docker Desktop with Linux containers running. A host C++ compiler and PostgreSQL installation are not needed for Compose.
+1. **Assign.** A scheduler checks queue and worker capacity, selects a ready job with `FOR UPDATE SKIP LOCKED` and grants a numbered attempt with a lease of up to six seconds.
+2. **Execute.** One worker thread accepts the assignment. The handler renews its lease at checkpoints, up to the attempt deadline.
+3. **Recover.** If the worker disappears, the scheduler detects the expired lease. It retries after a randomized backoff or moves the job to dead letters when attempts run out.
+4. **Reject late results.** PostgreSQL [checks the worker, attempt number and lease](database/migrations/006_lease_fencing.sql) after taking the job lock. A delayed completion from the original worker cannot overwrite the current result.
 
-```powershell
-git clone https://github.com/techvoyager-varun/TaskForge.git
-cd TaskForge
-node scripts/setup-env.mjs
-docker compose up -d --build --scale worker=2 --scale scheduler=2
-docker compose run --rm admin "My project"
-```
-
-The last command prints a project ID, default queue ID, and a newly generated access token. Keep the token private. Open [the report](http://127.0.0.1:3000/), choose **Run on cluster**, enter that token and select **Start workflow**. Once the report completes, open [Dashboard](http://127.0.0.1:3000/#connect) → **Workflows** → **Expense report**. Select any node to inspect its result and attempt history.
-
-You can also connect directly at [Dashboard](http://127.0.0.1:3000/#connect) and use **Submit job**. If port 3000 is occupied, set `HTTP_PORT=3001` in `.env` before starting Compose and use that port in the URLs above.
-
-Only the API/dashboard port binds to the host, on loopback. PostgreSQL has a persistent named volume and no published host port. The migration container applies versioned schema changes and provisions separate least-privilege logins for the API, scheduler and workers. The dashboard token stays in browser session storage and is removed on disconnect.
-
-```powershell
-docker compose ps
-docker compose logs -f scheduler worker
-docker compose up -d --scale worker=4 --scale scheduler=2
-docker compose stop
-```
-
-Stopping containers preserves data. Do not remove the database volume unless you intend to delete the project data. Generated `.env` secrets must match that volume on subsequent starts.
+> **Execution is at least once.** A worker can crash after an external action succeeds and before it records completion. Handlers that write to other systems need their own duplicate protection, such as a stable business key.
 
 ## Submit work
 
-Use the IDs and token returned by project creation:
+The [HTTP API](docs/api/README.md) accepts five [built-in handlers](services/core/include/taskforge/handlers.hpp) — `noop`, `echo`, `sum`, `sleep` and `fail`. Jobs accept a priority, a scheduled start time, a timeout and an attempt limit. The default queue runs up to four jobs concurrently.
+
+<details>
+<summary>Submit a sum job and wait for the result in PowerShell</summary>
+
+Use the credentials from the admin command. The example submits one job, polls for up to 30 seconds and prints `60` on success.
 
 ```powershell
-$token = '<project access token>'
-$queue = '<queue UUID>'
-$headers = @{ Authorization = "Bearer $token"; 'Idempotency-Key' = 'example-sum-1' }
-$body = @{ queue_id = $queue; type = 'sum'; payload = @{ numbers = @(10,20,30) } } | ConvertTo-Json -Depth 5
-$job = Invoke-RestMethod http://127.0.0.1:3000/api/v1/jobs -Method Post -Headers $headers -ContentType 'application/json' -Body $body
-Invoke-RestMethod "http://127.0.0.1:3000/api/v1/jobs/$($job.data.id)" -Headers $headers
+$base = 'http://127.0.0.1:3000/api/v1'
+$queue = Read-Host 'Queue ID'
+$token = [System.Net.NetworkCredential]::new('', (Read-Host 'Project token' -AsSecureString)).Password
+$headers = @{ Authorization = "Bearer $token" }
+$submit = $headers.Clone()
+$submit['Idempotency-Key'] = [guid]::NewGuid().ToString()
+$body = @{
+    queue_id = $queue
+    type = 'sum'
+    payload = @{ numbers = @(10, 20, 30) }
+} | ConvertTo-Json -Depth 5
+
+$job = Invoke-RestMethod "$base/jobs" -Method Post -Headers $submit -ContentType 'application/json' -Body $body
+$uri = "$base/jobs/$($job.data.id)"
+$deadline = (Get-Date).AddSeconds(30)
+do {
+    Start-Sleep -Milliseconds 500
+    $job = Invoke-RestMethod $uri -Headers $headers
+} until ($job.data.status -in 'COMPLETED', 'CANCELLED', 'DEAD_LETTERED' -or (Get-Date) -ge $deadline)
+
+if ($job.data.status -ne 'COMPLETED') { throw "Job $uri is $($job.data.status)" }
+$job.data.result.sum
 ```
 
-A completed sum job returns `result: { "sum": 60 }`. The allowlisted handlers are `noop`, `echo`, `sum`, `sleep`, and `fail`. There is no arbitrary shell or user-code execution. Priority ranges from -100 to 100; higher values run first within a queue. `available_at` delays eligibility. `max_attempts` counts granted attempts, including assignments lost to a crash. `timeout_ms` bounds each assignment's execution deadline.
+If the submission response is lost, repeat the POST with the same `$submit` and `$body`. Reusing the same `Idempotency-Key` with a different validated request returns HTTP 409. The key is scoped to the project and remains valid while the job is retained.
 
-Reuse an `Idempotency-Key` only with the same validated request. Matching requests return the existing job; different requests using the same project-scoped key receive HTTP 409. Idempotency lasts as long as the job record is retained.
+</details>
 
-## Workflows
+### Workflows
 
-Create a draft through the dashboard or `POST /api/v1/workflows` with `name`, `queue_id`, a `nodes` array and an `edges` array. Nodes contain a unique `key`, handler `type`, and `payload`; edges contain `from` and `to` keys. The dashboard supplies a four-node diamond example.
+Create a draft with `POST /api/v1/workflows` and start it with `POST /api/v1/workflows/:id/run`. The dashboard includes a four-job example. The API validates the directed acyclic graph (DAG) before saving it.
 
-Call `POST /api/v1/workflows/:id/run` to start it. Independent nodes run in parallel, subject to queue and worker capacity. A dependent becomes eligible only after all parents complete. An exhausted or cancelled parent cancels its downstream nodes. Workflow retries create a new draft execution with linked history, preserving the original run. This version orders tasks but does not automatically pass predecessor results into downstream payloads.
+- A job becomes eligible once all parents complete. Edges control execution order. Each job receives its own input payload.
+- Cancelling a parent or exhausting its attempts cancels its descendants. Independent branches can finish.
+- Retrying a workflow creates a linked draft and preserves the original run.
 
-## Reliability and observability
+## Benchmarks
 
-- Six-second leases, renewed by cooperative handlers; ten-second worker availability window.
-- Exponential retry delay with jitter, capped at five minutes; durable attempts and dead-letter records.
-- Running cancellation is cooperative; expiry recovers abandoned work after crashes.
-- Multiple scheduler instances safely compete for worker and queue capacity.
-- Queue limits, a 10,000-active-job project quota, and round-robin queue selection.
-- Project-scoped job, workflow, log and metric access using hashed 256-bit bearer tokens.
-- Live SSE snapshots, searchable jobs, attempt history, worker heartbeats, DAG visualization and authenticated Prometheus-format metrics.
+The [December 2026 benchmark](benchmarks/results/2026-12-27T18-57-47.507Z-audit.json) ran four batches of 80 synthetic 10 ms sleep jobs on an i7-13700H laptop under Docker. Each worker had four threads. The queue allowed eight concurrent jobs.
 
-C++ is used for explicit lifetime management and concurrency control; Express/TypeScript keeps the client-facing API straightforward. PostgreSQL makes the coordination protocol transactional and inspectable. Redis supplies shared API admission and version-qualified job caching. A PostgreSQL transactional outbox feeds Kafka lifecycle events into an idempotent analytics projection. The C++ scheduler retains scheduling authority; gRPC and OpenTelemetry remain outside this implementation.
+| Workers | Schedulers | Observed completions/s | P95 submission to completion |
+| ------: | ---------: | ---------------------: | ---------------------------: |
+|       1 |          1 |                  20.23 |                  2,395.84 ms |
+|       2 |          1 |                  30.11 |                  1,729.40 ms |
+|       1 |          2 |                  24.88 |                  2,298.94 ms |
+|       2 |          2 |                  29.33 |                  1,601.81 ms |
+
+All 320 jobs completed on their first attempt. In a separate crash test, a two-second job finished **15.41 seconds** after its worker was killed, across three attempts. Worker eligibility and retry delays can extend recovery beyond one lease.
+
+These short runs include client polling time in throughput. Treat them as local observations. [Reproduce the workload and review its limitations](benchmarks/README.md).
 
 ## Development and validation
 
-```powershell
+```sh
 npm ci
 npm test
 npm run typecheck
@@ -120,7 +198,24 @@ npm run build
 npm run build:pages
 ```
 
-For C++ on Linux with CMake 3.20+, GCC 12+, libpq, nlohmann-json and GTest installed:
+[GitHub Actions](https://github.com/techvoyager-varun/TaskForge/actions/workflows/build.yml) runs C++ concurrency checks, unit tests, service integration tests and Playwright browser tests before publishing the static demo. The [testing guide](docs/TESTING.md) covers worker crashes, competing schedulers, Redis failures, Kafka replay and desktop and mobile workflows.
+
+<details>
+<summary>Run the isolated integration suite</summary>
+
+```sh
+docker compose -f compose.test.yml up --build --abort-on-container-exit --exit-code-from tests
+docker compose -f compose.test.yml down -v
+```
+
+This stack uses disposable test data. The second command removes its volumes.
+
+</details>
+
+<details>
+<summary>Build and test C++ on Linux</summary>
+
+Install CMake 3.20+, GCC 12+, libpq, nlohmann-json and GTest.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
@@ -128,29 +223,17 @@ cmake --build build -j2
 ctest --test-dir build --output-on-failure
 ```
 
-Optional build instrumentation: `-DTASKFORGE_SANITIZER=address` or `thread`. `npm run dev:api` needs a `DATABASE_URL` for an API-role login; `npm run dev:web` proxies to the API on port 3000. Compose is the supported fresh-start route, including database setup. See [verification](docs/verification.md) for checks actually run and [benchmarks](benchmarks/README.md) for measured results.
+For sanitizer builds, add `-DTASKFORGE_SANITIZER=address` or `-DTASKFORGE_SANITIZER=thread` to the configure command.
 
-CI tests C++ concurrency, PostgreSQL coordination, process crashes, Redis outages, Kafka replay and desktop and mobile browser flows. The [testing guide](docs/TESTING.md) describes how to reproduce the checks. GitHub Pages deploys only the static `dist/pages` build after verification.
+</details>
 
 ## Documentation
 
-- [Execution model](docs/architecture/execution-model.md) and [design decisions](docs/design-decisions/001-postgres-coordination.md)
-- [API guide](docs/api/README.md) and [OpenAPI contract](docs/api/openapi.json)
-- [Failure model](docs/failure-model/README.md)
-- [Operations](docs/OPERATIONS.md)
-- [Interview guide](docs/INTERVIEW_GUIDE.md) and [learning guide](docs/LEARNING_GUIDE.md)
-- [Final engineering report](docs/FINAL_ENGINEERING_REPORT.md) and [resume guide](docs/RESUME_GUIDE.md)
-- [Redis behavior](docs/REDIS.md) and [Kafka/outbox/replay](docs/KAFKA.md)
+| Topic            | Resources                                                                                                                                                                               |
+| :--------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Execution        | [Job lifecycle and leases](docs/architecture/execution-model.md) · [Why PostgreSQL](docs/design-decisions/001-postgres-coordination.md) · [Failure model](docs/failure-model/README.md) |
+| Integration      | [HTTP API](docs/api/README.md) · [OpenAPI schema](docs/api/openapi.json) · [Redis](docs/REDIS.md) · [Kafka and replay](docs/KAFKA.md)                                                   |
+| Operations       | [Service management](docs/OPERATIONS.md) · [Testing](docs/TESTING.md) · [Benchmark methodology](benchmarks/README.md)                                                                   |
+| Code walkthrough | [Learning guide](docs/LEARNING_GUIDE.md) · [Engineering report](docs/ENGINEERING_REPORT.md) · [Demo walkthrough](docs/INTERVIEW_GUIDE.md)                                               |
 
-## Current boundaries
-
-This is a local-development and portfolio implementation, not a certified production service. It uses project access tokens rather than individual accounts/RBAC, has no cross-region consensus, and relies on trusted service hosts and PostgreSQL availability. Built-in handlers cooperate with cancellation; arbitrary uninterruptible custom handlers are not supported. History retention is manual and bounded to standalone jobs; workflow history remains retained. Metrics aggregate database records and are intended for modest workloads; large installations need incremental aggregates and longer performance studies.
-
-Run the isolated integration suite from a clean checkout:
-
-```sh
-docker compose -f compose.test.yml up --build --abort-on-container-exit --exit-code-from tests
-docker compose -f compose.test.yml down -v
-```
-
-The test stack is disposable and publishes no infrastructure ports. Production Compose keeps Redis and Kafka private; see the operations guide for credentials, restart behavior and limitations.
+**Deployment scope.** The Compose stack runs on one host with one PostgreSQL instance and one Kafka broker. Access uses project tokens. Service networking assumes trusted hosts, handlers cooperate with cancellation and operators manage history retention manually.
