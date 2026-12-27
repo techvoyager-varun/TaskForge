@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, type FormEvent } from 'react';
+import { useState, useEffect, useEffectEvent, useCallback, useRef, type FormEvent } from 'react';
 import {
   Flame,
   LayoutDashboard,
@@ -18,8 +18,8 @@ import {
   ArrowRight,
   LogOut,
 } from 'lucide-react';
-import { api, ApiError } from './api';
-import { Busy, JobTable } from './components';
+import { api, ApiError, get } from './api';
+import { Busy, Empty, JobTable } from './components';
 import { JobDialog } from './JobDialog';
 import { SubmitDialog } from './SubmitDialog';
 import { WorkflowView } from './WorkflowView';
@@ -47,6 +47,32 @@ const subtitles: Record<string, string> = {
 };
 export default function App() {
   const [token, setToken] = useState(() => sessionStorage.getItem('taskforge_token') ?? '');
+  const [expired, setExpired] = useState(false);
+  const disconnect = useCallback((expired = false) => {
+    sessionStorage.removeItem('taskforge_token');
+    setToken('');
+    setExpired(expired);
+  }, []);
+  // Unmount all project state, including open dialogs and previous requests, on disconnect.
+  return token ? (
+    <Workspace token={token} disconnect={disconnect} />
+  ) : (
+    <Connect
+      expired={expired}
+      onConnect={(value) => {
+        sessionStorage.setItem('taskforge_token', value);
+        setToken(value);
+      }}
+    />
+  );
+}
+function Workspace({
+  token,
+  disconnect,
+}: {
+  token: string;
+  disconnect: (expired?: boolean) => void;
+}) {
   const [page, setPage] = useState('Overview');
   const [collapsed, setCollapsed] = useState(false);
   const [project, setProject] = useState<Project>();
@@ -65,81 +91,96 @@ export default function App() {
   const [cursor, setCursor] = useState<string | null>(null);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [previous, setPrevious] = useState<(string | null)[]>([]);
-  const disconnect = useCallback(() => {
-    sessionStorage.removeItem('taskforge_token');
-    setToken('');
-    setProject(undefined);
-    setOverview(undefined);
-    setConnected(false);
-  }, []);
+  const request = useRef<AbortController | null>(null);
+  const [loaded, setLoaded] = useState('');
+  const [revision, setRevision] = useState(0);
   useEffect(() => {
-    const timer = setTimeout(() => setQuery(search), 250);
+    if (search === query) return;
+    const timer = setTimeout(() => {
+      setCursor(null);
+      setPrevious([]);
+      setQuery(search);
+    }, 250);
     return () => clearTimeout(timer);
-  }, [search]);
+  }, [search, query]);
+  const view = JSON.stringify([page, query, status, cursor]);
   const load = useCallback(
-    async (snapshot?: Overview) => {
-      if (!token) return;
-      const params = new URLSearchParams({ limit: '30' });
-      if (query) params.set('q', query);
+    async (snapshot?: Overview, background = false) => {
+      if (background && request.current) return;
+      request.current?.abort();
+      const controller = new AbortController();
+      request.current = controller;
+      const { signal } = controller;
+      const params = new URLSearchParams({ limit: page === 'Overview' ? '6' : '30' });
+      if (query.trim()) params.set('q', query.trim());
       if (page === 'Dead letters') params.set('status', 'DEAD_LETTERED');
       else if (status && page === 'Jobs') params.set('status', status);
       if (cursor) params.set('cursor', cursor);
+      const showJobs = ['Overview', 'Jobs', 'Dead letters'].includes(page);
+      const showWorkers = page === 'Overview' || page === 'Workers';
       try {
         const [p, o, j, q, w, f] = await Promise.all([
-          api<{ data: Project }>(token, '/project'),
-          snapshot
-            ? Promise.resolve({ data: snapshot })
-            : api<{ data: Overview }>(token, '/overview'),
-          api<Page<Job>>(token, '/jobs?' + params),
-          api<{ data: Queue[] }>(token, '/queues'),
-          api<{ data: Worker[] }>(token, '/workers'),
-          api<{ data: Workflow[] }>(token, '/workflows'),
+          !snapshot && get<{ data: Project }>(token, '/project', signal),
+          snapshot ? { data: snapshot } : get<{ data: Overview }>(token, '/overview', signal),
+          showJobs && get<Page<Job>>(token, '/jobs?' + params, signal),
+          (!snapshot || page === 'Overview' || page === 'Queues' || page === 'Settings') &&
+            get<{ data: Queue[] }>(token, '/queues', signal),
+          showWorkers && get<{ data: Worker[] }>(token, '/workers', signal),
+          page === 'Workflows' && get<Page<Workflow>>(token, '/workflows?' + params, signal),
         ]);
-        setProject(p.data);
+        if (signal.aborted) return;
+        if (p) setProject(p.data);
         setOverview(o.data);
-        setJobs(j.data);
-        setNextCursor(j.next_cursor);
-        setQueues(q.data);
-        setWorkers(w.data);
-        setWorkflows(f.data);
+        if (j) setJobs(j.data);
+        setNextCursor(j ? j.next_cursor : f ? f.next_cursor : null);
+        if (q) setQueues(q.data);
+        if (w) setWorkers(w.data);
+        if (f) setWorkflows(f.data);
+        setLoaded(view);
         setError('');
       } catch (e) {
+        if (signal.aborted) return;
+        controller.abort();
         if (e instanceof ApiError && e.status === 401) {
-          disconnect();
+          disconnect(true);
           return;
         }
         setError((e as Error).message);
-        setConnected(false);
+      } finally {
+        if (request.current === controller) request.current = null;
       }
     },
-    [token, query, status, cursor, page, disconnect],
+    [token, query, status, cursor, page, view, disconnect],
   );
   useEffect(() => {
-    if (!token) return;
+    void load();
+    return () => request.current?.abort();
+  }, [load, revision]);
+  // Keep one stream per project while filters, pages and cursors change.
+  const update = useEffectEvent((data?: Overview) => void load(project ? data : undefined, true));
+  useEffect(() => {
     let disposed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const abort = new AbortController();
-    let loading = false;
-    const update = async (data?: Overview) => {
-      if (disposed || loading) return;
-      loading = true;
-      await load(data);
-      loading = false;
-    };
-    void update();
+    let lastSnapshot = 0;
     async function stream() {
       try {
         const response = await fetch('/api/v1/events', {
           headers: { Authorization: 'Bearer ' + token },
           signal: abort.signal,
         });
+        if (disposed) return;
+        if (response.status === 401) {
+          disconnect(true);
+          return;
+        }
         if (!response.ok || !response.body) throw new Error('Live stream unavailable');
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
         let buffer = '';
         while (!disposed) {
           const { value, done } = await reader.read();
-          if (done) break;
+          if (done || disposed) break;
           buffer += decoder.decode(value, { stream: true });
           let boundary;
           while ((boundary = buffer.indexOf('\n\n')) >= 0) {
@@ -147,19 +188,26 @@ export default function App() {
             buffer = buffer.slice(boundary + 2);
             const line = frame.split('\n').find((x) => x.startsWith('data: '));
             if (line) {
+              lastSnapshot = Date.now();
               setConnected(true);
-              await update(JSON.parse(line.slice(6)) as Overview);
+              update(JSON.parse(line.slice(6)) as Overview);
             }
           }
         }
       } catch {
-        if (!disposed) setConnected(false);
+        // A failed stream and a normal stream expiry both need a fresh connection.
       }
-      if (!disposed) timer = setTimeout(() => void stream(), 3000);
+      if (!disposed) {
+        setConnected(false);
+        timer = setTimeout(() => void stream(), 3000);
+      }
     }
     void stream();
     const fallback = setInterval(() => {
-      if (!disposed && !loading) void update();
+      if (!disposed && Date.now() - lastSnapshot >= 10000) {
+        setConnected(false);
+        update();
+      }
     }, 10000);
     return () => {
       disposed = true;
@@ -167,28 +215,49 @@ export default function App() {
       clearTimeout(timer);
       clearInterval(fallback);
     };
-  }, [token, load]);
+  }, [token, disconnect]);
   const closeJob = useCallback(() => setSelected(undefined), []);
   const closeSubmit = useCallback(() => setSubmitting(false), []);
-  const refresh = useCallback(() => {
-    void load();
-  }, [load]);
-  if (!token)
-    return (
-      <Connect
-        onConnect={(value) => {
-          sessionStorage.setItem('taskforge_token', value);
-          setToken(value);
-        }}
-      />
-    );
+  const refresh = useCallback(() => setRevision((value) => value + 1), []);
   const navigate = (name: string) => {
     setPage(name);
     setCursor(null);
     setPrevious([]);
     setSearch('');
     setQuery('');
+    setStatus('');
+    if (name !== page) setError('');
   };
+  const paging = loaded !== view || search !== query;
+  const pagination = (
+    <div className="pagination">
+      <span>Page {previous.length + 1} · Newest first</span>
+      <div className="row">
+        <button
+          className="button secondary"
+          disabled={paging || !previous.length}
+          onClick={() => {
+            setCursor(previous.at(-1) ?? null);
+            setPrevious(previous.slice(0, -1));
+          }}
+        >
+          <ChevronLeft size={15} />
+          Previous
+        </button>
+        <button
+          className="button secondary"
+          disabled={paging || !nextCursor}
+          onClick={() => {
+            setPrevious([...previous, cursor]);
+            setCursor(nextCursor);
+          }}
+        >
+          Next
+          <ChevronRight size={15} />
+        </button>
+      </div>
+    </div>
+  );
   return (
     <div className={'app-shell ' + (collapsed ? 'sidebar-collapsed' : '')}>
       <aside className="sidebar">
@@ -240,7 +309,12 @@ export default function App() {
               <p>C++ engine · PostgreSQL storage</p>
             </div>
           </div>
-          <button className="account" onClick={disconnect} title="Disconnect project">
+          <button
+            className="account"
+            onClick={() => disconnect()}
+            title="Disconnect project"
+            aria-label="Disconnect project"
+          >
             <span className="account-avatar">{project?.name.slice(0, 1).toUpperCase() ?? 'T'}</span>
             <span>
               <strong>{project?.name ?? 'Project'}</strong>
@@ -285,7 +359,11 @@ export default function App() {
               <p>{subtitles[page]}</p>
             </div>
             {!['Workflows', 'Settings'].includes(page) && (
-              <button className="button primary" onClick={() => setSubmitting(true)}>
+              <button
+                className="button primary"
+                disabled={!queues.length}
+                onClick={() => setSubmitting(true)}
+              >
                 <Plus size={17} />
                 Submit job
               </button>
@@ -296,13 +374,16 @@ export default function App() {
               {error}. Previously loaded data may be out of date.
             </p>
           )}
-          {!overview || !project ? (
-            <Busy />
+          {!overview ||
+          !project ||
+          (loaded !== view && !['Jobs', 'Dead letters'].includes(page)) ? (
+            !error && <Busy />
           ) : (
             <>
               {page === 'Overview' && (
                 <OverviewView
                   overview={overview}
+                  live={connected && !error}
                   jobs={jobs}
                   queues={queues}
                   workers={workers}
@@ -317,12 +398,11 @@ export default function App() {
                       <Search size={17} />
                       <input
                         aria-label="Search jobs"
+                        maxLength={100}
                         placeholder="Search handler or job ID…"
                         value={search}
                         onChange={(e) => {
                           setSearch(e.target.value);
-                          setCursor(null);
-                          setPrevious([]);
                         }}
                       />
                     </div>
@@ -353,36 +433,26 @@ export default function App() {
                         ))}
                       </select>
                     )}
-                    <span className="muted small">{jobs.length} jobs on this page</span>
+                    {!paging && (
+                      <span className="muted small">
+                        {jobs.length} {jobs.length === 1 ? 'job' : 'jobs'} on this page
+                      </span>
+                    )}
                   </div>
-                  <JobTable jobs={jobs} queues={queues} onOpen={setSelected} />
-                  <div className="pagination">
-                    <span>Sorted by newest submission</span>
-                    <div className="row">
-                      <button
-                        className="button secondary"
-                        disabled={!previous.length}
-                        onClick={() => {
-                          setCursor(previous.at(-1) ?? null);
-                          setPrevious(previous.slice(0, -1));
-                        }}
-                      >
-                        <ChevronLeft size={15} />
-                        Previous
-                      </button>
-                      <button
-                        className="button secondary"
-                        disabled={!nextCursor}
-                        onClick={() => {
-                          setPrevious([...previous, cursor]);
-                          setCursor(nextCursor);
-                        }}
-                      >
-                        Next
-                        <ChevronRight size={15} />
-                      </button>
-                    </div>
-                  </div>
+                  {loaded !== view ? (
+                    !error && <Busy />
+                  ) : !jobs.length && (query || status || previous.length) ? (
+                    <Empty title="No matching jobs">
+                      Try a different filter or return to an earlier page.
+                    </Empty>
+                  ) : !jobs.length && page === 'Dead letters' ? (
+                    <Empty title="No dead letters">
+                      Jobs appear here once they have exhausted all attempts.
+                    </Empty>
+                  ) : (
+                    <JobTable jobs={jobs} queues={queues} onOpen={setSelected} />
+                  )}
+                  {pagination}
                 </section>
               )}
               {page === 'Workers' && <WorkersView workers={workers} />}
@@ -392,6 +462,7 @@ export default function App() {
                 <WorkflowView
                   token={token}
                   workflows={workflows}
+                  pagination={nextCursor || previous.length ? pagination : null}
                   queues={queues}
                   refresh={refresh}
                   openJob={setSelected}
@@ -403,7 +474,7 @@ export default function App() {
                   project={project}
                   queues={queues}
                   refresh={refresh}
-                  disconnect={disconnect}
+                  disconnect={() => disconnect()}
                 />
               )}
             </>
@@ -436,10 +507,12 @@ export default function App() {
     </div>
   );
 }
-function Connect({ onConnect }: { onConnect: (token: string) => void }) {
+function Connect({ onConnect, expired }: { onConnect: (token: string) => void; expired: boolean }) {
   const [token, setToken] = useState('');
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState(
+    expired ? 'This project token is no longer valid. Enter a new token to reconnect.' : '',
+  );
   async function submit(e: FormEvent) {
     e.preventDefault();
     setBusy(true);

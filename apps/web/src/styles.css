@@ -561,6 +561,7 @@ h1 {
   min-width: 0;
 }
 .chart-bars {
+  position: relative;
   height: calc(100% - 26px);
   display: flex;
   align-items: flex-end;
@@ -573,6 +574,18 @@ h1 {
     transparent 49.9%
   );
   border-bottom: 1px solid #e5e9ef;
+}
+.chart-empty {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: fit-content;
+  height: fit-content;
+  text-align: center;
+  padding: 4px 10px;
+  background: #fff;
+  color: #5d697a;
+  font-size: 12px;
 }
 .bar-column {
   flex: 1;

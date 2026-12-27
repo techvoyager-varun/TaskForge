@@ -16,11 +16,12 @@ export function Throughput({ overview }: { overview: Overview }) {
           ?.completed ?? 0,
     };
   });
-  const maximum = Math.max(1, ...bars.map((b) => b.value));
+  const peak = Math.max(...bars.map((b) => b.value));
+  const maximum = Math.max(2, Math.ceil(peak / 2) * 2);
   return (
     <figure
       className="throughput-chart"
-      aria-label="Completed jobs per minute over the last thirty minutes"
+      aria-label={`Last thirty minutes. ${bars.reduce((sum, bar) => sum + bar.value, 0)} completed jobs. Peak ${peak} per minute.`}
     >
       <div className="chart-scale">
         <span>{maximum}</span>
@@ -29,6 +30,7 @@ export function Throughput({ overview }: { overview: Overview }) {
       </div>
       <div className="chart-body">
         <div className="chart-bars">
+          {!peak && <span className="chart-empty">No completions in the last 30 minutes</span>}
           {bars.map((bar) => (
             <div
               className="bar-column"
@@ -55,6 +57,7 @@ export function Throughput({ overview }: { overview: Overview }) {
 }
 export function OverviewView({
   overview,
+  live,
   jobs,
   queues,
   workers,
@@ -62,6 +65,7 @@ export function OverviewView({
   showJobs,
 }: {
   overview: Overview;
+  live: boolean;
   jobs: Job[];
   queues: Queue[];
   workers: Worker[];
@@ -96,7 +100,7 @@ export function OverviewView({
     {
       label: 'Dead-letter rate',
       value: (total ? (failed / total) * 100 : 0).toFixed(1) + '%',
-      hint: failed + ' exhausted jobs · all time',
+      hint: count(failed) + ' of ' + count(total) + ' retained jobs',
       Icon: TriangleAlert,
       color: 'red',
     },
@@ -124,10 +128,12 @@ export function OverviewView({
               <h3>Execution throughput</h3>
               <p>Completed jobs in the last 30 minutes</p>
             </div>
-            <span className="live-label">
-              <i />
-              Live data
-            </span>
+            {live && (
+              <span className="live-label">
+                <i />
+                Live data
+              </span>
+            )}
           </div>
           <Throughput overview={overview} />
         </section>

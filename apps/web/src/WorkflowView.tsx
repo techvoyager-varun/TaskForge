@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, type FormEvent } from 'react';
+import { useState, useEffect, useMemo, type FormEvent, type ReactNode } from 'react';
 import { ReactFlow, Background, Controls, Position, type Node, type Edge } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import { Plus, Play, RotateCcw, Ban, GitBranch, ArrowLeft } from 'lucide-react';
@@ -74,12 +74,14 @@ function layout(
 export function WorkflowView({
   token,
   workflows,
+  pagination,
   queues,
   refresh,
   openJob,
 }: {
   token: string;
   workflows: Workflow[];
+  pagination: ReactNode;
   queues: Queue[];
   refresh: () => void;
   openJob: (id: string) => void;
@@ -282,6 +284,7 @@ export function WorkflowView({
               </Empty>
             </section>
           )}
+          {pagination}
         </>
       )}
       {creating && (
